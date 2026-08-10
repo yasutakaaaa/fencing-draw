@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DEMatch, Fencer, FencerStats, Tournament, TournamentEvent } from '../types';
-import { buildBracket } from './bracket';
+import { advanceWinner, buildBracket } from './bracket';
 import {
   arePoolsComplete,
   buildDEBracketSheetsDocument,
@@ -97,6 +97,21 @@ function bracketFor(count: number, thirdPlace = false) {
   return buildBracket(makeStats(fencers), thirdPlace);
 }
 
+function completeMainRound(matches: DEMatch[], round: number) {
+  let current = matches;
+  const targets = current.filter(match =>
+    match.classificationLevel === undefined && !match.isThirdPlace && !match.isBye &&
+    match.round === round && match.winner === null
+  );
+  for (const target of targets) {
+    current = advanceWinner(
+      current.map(match => match.id === target.id ? { ...match, winner: 'A' as const } : match),
+      target.id,
+    );
+  }
+  return current;
+}
+
 describe('審判用PDF', () => {
   it('プールは1組につき1シートを生成する', () => {
     const tournament = makeTournament(10);
@@ -138,23 +153,21 @@ describe('審判用PDF', () => {
     expect(resultDocument).not.toContain('試合順');
   });
 
-  it('64名は16名単位の4シートでベスト8まで進め、ベスト8以降を別シートにする', () => {
+  it('64名の開始時は16名単位の4シートだけを生成する', () => {
     const matches = bracketFor(64);
     const plan = buildDEPrintPlan(matches);
     const preliminary = plan.filter(sheet => sheet.kind === 'preliminary');
-    const final = plan.filter(sheet => sheet.kind === 'final');
 
     expect(preliminary).toHaveLength(4);
     expect(preliminary.every(sheet => sheet.inputCount === 16)).toBe(true);
     expect(preliminary.every(sheet => sheet.qualifierCount === 2)).toBe(true);
-    expect(final).toHaveLength(1);
-    expect(final[0].inputCount).toBe(8);
+    expect(plan.filter(sheet => sheet.kind === 'final')).toHaveLength(0);
 
     const tournament = makeTournament(64, matches);
     const html = buildDEBracketSheetsHtml(tournament, event);
     expect(html.match(/data-sheet-kind="preliminary"/g)).toHaveLength(4);
-    expect(html.match(/data-sheet-kind="final"/g)).toHaveLength(1);
-    expect(html).toContain('ベスト8以降');
+    expect(html).not.toContain('data-sheet-kind="final"');
+    expect(html).toContain('ベスト64 → ベスト8');
   });
 
   it('32名は16名単位の2シートから各4名がベスト8へ進む', () => {
@@ -164,10 +177,35 @@ describe('審判用PDF', () => {
     expect(preliminary.every(sheet => sheet.qualifierCount === 4)).toBe(true);
   });
 
-  it('128名でも各シートの開始人数を16名以下に保つ', () => {
+  it('128名は16名単位の8シートでベスト8まで進める', () => {
     const plan = buildDEPrintPlan(bracketFor(128));
+    expect(plan).toHaveLength(8);
     expect(plan.every(sheet => sheet.inputCount <= 16)).toBe(true);
-    expect(plan.at(-1)).toMatchObject({ kind: 'final', inputCount: 8 });
+    expect(plan.every(sheet => sheet.qualifierCount === 1)).toBe(true);
+    expect(plan.every(sheet => sheet.kind === 'preliminary')).toBe(true);
+  });
+
+  it('進行状況に応じてT32は2枚、T16・T8・T4は1枚へ縮約する', () => {
+    let matches = bracketFor(64);
+
+    matches = completeMainRound(matches, 1);
+    expect(buildDEPrintPlan(matches)).toHaveLength(2);
+    expect(buildDEPrintPlan(matches)[0]).toMatchObject({ startRound: 2, inputCount: 16, qualifierCount: 4 });
+
+    matches = completeMainRound(matches, 2);
+    expect(buildDEPrintPlan(matches)).toEqual([
+      expect.objectContaining({ kind: 'full', startRound: 3, inputCount: 16 }),
+    ]);
+
+    matches = completeMainRound(matches, 3);
+    expect(buildDEPrintPlan(matches)).toEqual([
+      expect.objectContaining({ kind: 'full', startRound: 4, inputCount: 8 }),
+    ]);
+
+    matches = completeMainRound(matches, 4);
+    expect(buildDEPrintPlan(matches)).toEqual([
+      expect.objectContaining({ kind: 'full', startRound: 5, inputCount: 4 }),
+    ]);
   });
 
   it('16名以下はトーナメント全体を1シートに収める', () => {

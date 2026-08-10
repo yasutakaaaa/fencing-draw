@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useStore, useTournament, categoryLabel } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement, calcPoolStats, getBoutOrder, calcFinalRankings } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, calcPoolStats, getBoutOrder, calcOverallRankings } from '../utils/ranking';
 import type { Pool, Fencer, Bout, DEMatch } from '../types';
 import LoginModal from './LoginModal';
 import Footer from './Footer';
@@ -235,8 +235,11 @@ function DEBracketView({ deMatches, fname }: {
   deMatches: DEMatch[];
   fname: (id: string | null) => string;
 }) {
-  const mainMatches = deMatches.filter(m => !m.isBye && !m.isThirdPlace);
+  const mainMatches = deMatches.filter(m => !m.isThirdPlace && m.classificationLevel === undefined);
   const thirdPlace  = deMatches.find(m => m.isThirdPlace);
+  const classificationMatches = deMatches.filter(m => m.classificationLevel !== undefined);
+  const classificationLevels = [...new Set(classificationMatches.map(match => match.classificationLevel!))]
+    .sort((a, b) => a - b);
 
   if (mainMatches.length === 0) return null;
 
@@ -299,6 +302,34 @@ function DEBracketView({ deMatches, fname }: {
           <DEMatchCard match={thirdPlace} fname={fname} />
         </div>
       )}
+
+      {classificationLevels.map(level => {
+        const levelMatches = classificationMatches.filter(match => match.classificationLevel === level);
+        const roundCount = Math.max(...levelMatches.map(match => match.classificationRound ?? match.round));
+        return (
+          <div key={level} className="mt-5 pt-4 border-t border-gray-100">
+            <p className="text-xs font-semibold text-gray-500 mb-3">{level / 2 + 1}-{level}位決定戦</p>
+            <div className="flex gap-6 overflow-x-auto pb-2">
+              {Array.from({ length: roundCount }, (_, index) => index + 1).map(classificationRound => (
+                <div key={classificationRound} className="space-y-3 shrink-0">
+                  <p className="text-[11px] text-gray-400 text-center">
+                    {classificationRound === roundCount ? '順位確定戦' : `${classificationRound}回戦`}
+                  </p>
+                  {levelMatches
+                    .filter(match => (match.classificationRound ?? match.round) === classificationRound)
+                    .sort((a, b) => (a.placementStart ?? 0) - (b.placementStart ?? 0) || a.position - b.position)
+                    .map(match => (
+                      <div key={match.id}>
+                        <p className="text-[10px] text-gray-400 mb-1">{match.placementStart}-{match.placementEnd}位</p>
+                        <DEMatchCard match={match} fname={fname} />
+                      </div>
+                    ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -489,7 +520,9 @@ export default function ViewerView() {
       )
     : [];
 
-  const maxRound = tournament.deMatches.filter(m => !m.isThirdPlace).reduce((mx, m) => Math.max(mx, m.round), 0);
+  const maxRound = tournament.deMatches
+    .filter(m => !m.isThirdPlace && m.classificationLevel === undefined)
+    .reduce((mx, m) => Math.max(mx, m.round), 0);
 
   // 最終フェーズ完了判定
   const hasDEPhase = tournament.deMatches.length > 0;
@@ -500,7 +533,7 @@ export default function ViewerView() {
 
   // DE最終順位計算 (最終フェーズがDE完了時のみ)
   const finalRankings = (hasDEPhase && allDEComplete)
-    ? calcFinalRankings(tournament.deMatches, globalStats, tournament.dePhase.thirdPlace)
+    ? calcOverallRankings(tournament.deMatches, globalStats, tournament.dePhase.thirdPlace)
     : null;
 
   // タブ: 通過判定はプール完了後、最終順位は最終フェーズ完了後のみ
@@ -754,7 +787,11 @@ export default function ViewerView() {
                             const myScore = isA ? m.scoreA : m.scoreB;
                             const opScore = isA ? m.scoreB : m.scoreA;
                             const won = m.winner === (isA ? 'A' : 'B');
-                            const label = m.isThirdPlace ? '3位決定戦' : roundLabel(m.round, maxRound);
+                            const label = m.isThirdPlace
+                              ? '3位決定戦'
+                              : m.classificationLevel !== undefined
+                                ? `${m.placementStart}-${m.placementEnd}位決定`
+                                : roundLabel(m.round, maxRound);
                             return (
                               <div key={m.id} className={`text-xs flex items-center gap-2 px-2 py-1 rounded ${won ? 'bg-blue-50' : 'bg-gray-50'}`}>
                                 <span className="text-gray-400 w-16 shrink-0">{label}</span>

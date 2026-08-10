@@ -33,7 +33,78 @@ function seedPositions(bracketSize: number): number[] {
   return result;
 }
 
-export function buildBracket(advancedStats: FencerStats[], thirdPlace: boolean): DEMatch[] {
+function isMainMatch(match: DEMatch) {
+  return !match.isThirdPlace && match.classificationLevel === undefined;
+}
+
+function buildClassificationMatches(level: number): DEMatch[] {
+  const placementStart = level / 2 + 1;
+  const entrantCount = level / 2;
+  const roundCount = Math.log2(entrantCount);
+  const matches: DEMatch[] = [];
+
+  for (let classificationRound = 1; classificationRound <= roundCount; classificationRound++) {
+    const rangeCount = Math.pow(2, classificationRound - 1);
+    const rangeSize = entrantCount / rangeCount;
+    const matchesPerRange = rangeSize / 2;
+    for (let rangeIndex = 0; rangeIndex < rangeCount; rangeIndex++) {
+      const rangeStart = placementStart + rangeIndex * rangeSize;
+      const rangeEnd = rangeStart + rangeSize - 1;
+      for (let position = 0; position < matchesPerRange; position++) {
+        matches.push({
+          id: generateId(),
+          round: classificationRound,
+          position,
+          fencerAId: null,
+          fencerBId: null,
+          scoreA: null,
+          scoreB: null,
+          winner: null,
+          isBye: false,
+          classificationLevel: level,
+          classificationRound,
+          placementStart: rangeStart,
+          placementEnd: rangeEnd,
+        });
+      }
+    }
+  }
+
+  return matches;
+}
+
+export function ensureClassificationMatches(
+  matches: DEMatch[],
+  entrantCount: number,
+  classificationPlacements: number[] = [],
+): DEMatch[] {
+  const updated = matches.map(match => ({ ...match }));
+  for (const level of [8, 16]) {
+    if (
+      classificationPlacements.includes(level) && entrantCount >= level &&
+      !updated.some(match => match.classificationLevel === level)
+    ) {
+      updated.push(...buildClassificationMatches(level));
+    }
+  }
+
+  // 既に本戦が進行している旧データでは、確定済み敗者を追加した順位決定戦へ送る。
+  updated
+    .filter(match => isMainMatch(match) && match.winner !== null)
+    .sort((a, b) => a.round - b.round || a.position - b.position)
+    .forEach(match => {
+      const winnerId = match.winner === 'A' ? match.fencerAId : match.fencerBId;
+      const loserId = match.winner === 'A' ? match.fencerBId : match.fencerAId;
+      routeMatchResult(updated, match, winnerId, loserId);
+    });
+  return updated;
+}
+
+export function buildBracket(
+  advancedStats: FencerStats[],
+  thirdPlace: boolean,
+  classificationPlacements: number[] = [],
+): DEMatch[] {
   const advanced = advancedStats.filter(s => s.advanced).sort((a, b) => a.globalRank - b.globalRank);
   const n = advanced.length;
   if (n < 2) return [];
@@ -107,7 +178,7 @@ export function buildBracket(advancedStats: FencerStats[], thirdPlace: boolean):
   }
 
   // BYE勝者を次ラウンドへ自動繰り上げ（positionの小さい順に処理）
-  let result = matches;
+  let result = ensureClassificationMatches(matches, n, classificationPlacements);
   const byeMatches = matches
     .filter(m => m.isBye && m.winner !== null)
     .sort((a, b) => a.position - b.position);
@@ -118,80 +189,136 @@ export function buildBracket(advancedStats: FencerStats[], thirdPlace: boolean):
   return result;
 }
 
-// 試合結果を取り消して次ラウンドから選手を除去（カスケード）
+function setRoutedFencer(target: DEMatch | undefined, sourcePosition: number, fencerId: string | null) {
+  if (!target || !fencerId) return;
+  if (sourcePosition % 2 === 0) target.fencerAId = fencerId;
+  else target.fencerBId = fencerId;
+}
+
+function mainMaxRound(matches: DEMatch[]) {
+  const rounds = matches.filter(isMainMatch).map(match => match.round);
+  return rounds.length > 0 ? Math.max(...rounds) : 0;
+}
+
+function routeMatchResult(matches: DEMatch[], match: DEMatch, winnerId: string | null, loserId: string | null) {
+  if (match.isThirdPlace) return;
+
+  if (match.classificationLevel !== undefined) {
+    const nextRound = (match.classificationRound ?? match.round) + 1;
+    const start = match.placementStart;
+    const end = match.placementEnd;
+    if (start === undefined || end === undefined || start >= end) return;
+    const middle = Math.floor((start + end) / 2);
+    const targetPosition = Math.floor(match.position / 2);
+    const winnerTarget = matches.find(candidate =>
+      candidate.classificationLevel === match.classificationLevel &&
+      candidate.classificationRound === nextRound &&
+      candidate.placementStart === start && candidate.placementEnd === middle &&
+      candidate.position === targetPosition
+    );
+    const loserTarget = matches.find(candidate =>
+      candidate.classificationLevel === match.classificationLevel &&
+      candidate.classificationRound === nextRound &&
+      candidate.placementStart === middle + 1 && candidate.placementEnd === end &&
+      candidate.position === targetPosition
+    );
+    setRoutedFencer(winnerTarget, match.position, winnerId);
+    setRoutedFencer(loserTarget, match.position, loserId);
+    return;
+  }
+
+  const nextMatch = matches.find(candidate =>
+    isMainMatch(candidate) &&
+    candidate.round === match.round + 1 &&
+    candidate.position === Math.floor(match.position / 2)
+  );
+  setRoutedFencer(nextMatch, match.position, winnerId);
+
+  const maxRound = mainMaxRound(matches);
+  if (match.round === maxRound - 1) {
+    const thirdPlaceMatch = matches.find(candidate => candidate.isThirdPlace);
+    setRoutedFencer(thirdPlaceMatch, match.position, loserId);
+  }
+
+  const losingPlacementLevel = Math.pow(2, maxRound - match.round + 1);
+  const classificationTarget = matches.find(candidate =>
+    candidate.classificationLevel === losingPlacementLevel &&
+    candidate.classificationRound === 1 &&
+    candidate.position === Math.floor(match.position / 2)
+  );
+  setRoutedFencer(classificationTarget, match.position, loserId);
+}
+
+function clearParticipantAndCascade(matches: DEMatch[], target: DEMatch | undefined, fencerId: string | null) {
+  if (!target || !fencerId || (target.fencerAId !== fencerId && target.fencerBId !== fencerId)) return;
+  const oldWinnerId = target.winner === 'A' ? target.fencerAId : target.winner === 'B' ? target.fencerBId : null;
+  const oldLoserId = target.winner === 'A' ? target.fencerBId : target.winner === 'B' ? target.fencerAId : null;
+  if (target.fencerAId === fencerId) target.fencerAId = null;
+  if (target.fencerBId === fencerId) target.fencerBId = null;
+  target.winner = null;
+  target.scoreA = null;
+  target.scoreB = null;
+  if (oldWinnerId || oldLoserId) clearRoutedResult(matches, target, oldWinnerId, oldLoserId);
+}
+
+function clearRoutedResult(matches: DEMatch[], match: DEMatch, winnerId: string | null, loserId: string | null) {
+  if (match.isThirdPlace) return;
+
+  if (match.classificationLevel !== undefined) {
+    const nextRound = (match.classificationRound ?? match.round) + 1;
+    const start = match.placementStart;
+    const end = match.placementEnd;
+    if (start === undefined || end === undefined || start >= end) return;
+    const middle = Math.floor((start + end) / 2);
+    const targetPosition = Math.floor(match.position / 2);
+    clearParticipantAndCascade(matches, matches.find(candidate =>
+      candidate.classificationLevel === match.classificationLevel && candidate.classificationRound === nextRound &&
+      candidate.placementStart === start && candidate.placementEnd === middle && candidate.position === targetPosition
+    ), winnerId);
+    clearParticipantAndCascade(matches, matches.find(candidate =>
+      candidate.classificationLevel === match.classificationLevel && candidate.classificationRound === nextRound &&
+      candidate.placementStart === middle + 1 && candidate.placementEnd === end && candidate.position === targetPosition
+    ), loserId);
+    return;
+  }
+
+  const maxRound = mainMaxRound(matches);
+  clearParticipantAndCascade(matches, matches.find(candidate =>
+    isMainMatch(candidate) && candidate.round === match.round + 1 &&
+    candidate.position === Math.floor(match.position / 2)
+  ), winnerId);
+  if (match.round === maxRound - 1) {
+    clearParticipantAndCascade(matches, matches.find(candidate => candidate.isThirdPlace), loserId);
+  }
+  const losingPlacementLevel = Math.pow(2, maxRound - match.round + 1);
+  clearParticipantAndCascade(matches, matches.find(candidate =>
+    candidate.classificationLevel === losingPlacementLevel && candidate.classificationRound === 1 &&
+    candidate.position === Math.floor(match.position / 2)
+  ), loserId);
+}
+
+// 試合結果を取り消して、その結果に依存する後続試合もリセットする。
 export function revertDEMatch(matches: DEMatch[], matchId: string): DEMatch[] {
-  const updated = matches.map(m => ({ ...m }));
-  const match = updated.find(m => m.id === matchId);
+  const updated = matches.map(match => ({ ...match }));
+  const match = updated.find(candidate => candidate.id === matchId);
   if (!match || match.isBye) return updated;
 
-  const maxRound = Math.max(...updated.filter(m => !m.isThirdPlace).map(m => m.round));
-  const winnerId = match.winner === 'A' ? match.fencerAId : match.fencerBId;
-  const loserId  = match.winner === 'A' ? match.fencerBId : match.fencerAId;
-
-  // 現在の試合をリセット
+  const winnerId = match.winner === 'A' ? match.fencerAId : match.winner === 'B' ? match.fencerBId : null;
+  const loserId = match.winner === 'A' ? match.fencerBId : match.winner === 'B' ? match.fencerAId : null;
   match.winner = null;
   match.scoreA = null;
   match.scoreB = null;
-
-  if (!match.isThirdPlace && winnerId) {
-    // 次ラウンドの試合から勝者を除去
-    const nextRound = match.round + 1;
-    const nextPos   = Math.floor(match.position / 2);
-    const next = updated.find(m => m.round === nextRound && m.position === nextPos && !m.isThirdPlace);
-    if (next) {
-      if (next.fencerAId === winnerId) next.fencerAId = null;
-      else if (next.fencerBId === winnerId) next.fencerBId = null;
-      // 次ラウンドが既に確定済みなら合わせてリセット
-      next.winner = null;
-      next.scoreA = null;
-      next.scoreB = null;
-    }
-  }
-
-  // 準決勝の敗者を3位決定戦から除去
-  if (!match.isThirdPlace && match.round === maxRound - 1 && loserId) {
-    const third = updated.find(m => m.isThirdPlace);
-    if (third) {
-      if (third.fencerAId === loserId) third.fencerAId = null;
-      else if (third.fencerBId === loserId) third.fencerBId = null;
-      third.winner = null;
-      third.scoreA = null;
-      third.scoreB = null;
-    }
-  }
-
+  clearRoutedResult(updated, match, winnerId, loserId);
   return updated;
 }
 
 export function advanceWinner(matches: DEMatch[], matchId: string): DEMatch[] {
-  const updated = matches.map(m => ({ ...m }));
-  const match = updated.find(m => m.id === matchId);
+  const updated = matches.map(match => ({ ...match }));
+  const match = updated.find(candidate => candidate.id === matchId);
   if (!match || match.winner === null) return updated;
 
   const winnerId = match.winner === 'A' ? match.fencerAId : match.fencerBId;
   const loserId = match.winner === 'A' ? match.fencerBId : match.fencerAId;
-
-  if (match.isThirdPlace) return updated;
-
-  // Find next round match
-  const nextRound = match.round + 1;
-  const nextPosition = Math.floor(match.position / 2);
-  const nextMatch = updated.find(m => m.round === nextRound && m.position === nextPosition && !m.isThirdPlace);
-  if (nextMatch) {
-    const isTopSlot = match.position % 2 === 0;
-    if (isTopSlot) nextMatch.fencerAId = winnerId;
-    else nextMatch.fencerBId = winnerId;
-  }
-
-  // Semi-final losers go to 3rd place match
-  const maxRound = Math.max(...updated.filter(m => !m.isThirdPlace).map(m => m.round));
-  if (match.round === maxRound - 1) {
-    const thirdPlaceMatch = updated.find(m => m.isThirdPlace);
-    if (thirdPlaceMatch) {
-      if (thirdPlaceMatch.fencerAId === null) thirdPlaceMatch.fencerAId = loserId;
-      else thirdPlaceMatch.fencerBId = loserId;
-    }
-  }
-
+  routeMatchResult(updated, match, winnerId, loserId);
   return updated;
 }

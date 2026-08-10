@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore, useTournament } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, calcOverallRankings } from '../utils/ranking';
 import { downloadAllCSV, exportFinalCSV, downloadCSV } from '../utils/csv';
 import { printFinalResults } from '../utils/pdf';
 
@@ -17,35 +17,17 @@ export default function ResultsView() {
     ? applyAdvancement(globalStats, advancement.type, advancement.value, tournament.fencers.length)
     : globalStats.map(s => ({ ...s, advanced: true }));
 
-  // DE最終結果
-  const deMatches = tournament.deMatches;
-  const maxRound = deMatches.filter(m => !m.isThirdPlace).reduce((mx, m) => Math.max(mx, m.round), 0);
-
-  const finalResults: Array<{ rank: number; fencerId: string; note: string }> = [];
-  const finalMatch = deMatches.find(m => m.round === maxRound && !m.isThirdPlace && m.position === 0);
-  if (finalMatch?.winner) {
-    const winnerId = finalMatch.winner === 'A' ? finalMatch.fencerAId : finalMatch.fencerBId;
-    const loserId  = finalMatch.winner === 'A' ? finalMatch.fencerBId : finalMatch.fencerAId;
-    if (winnerId) finalResults.push({ rank: 1, fencerId: winnerId, note: '優勝' });
-    if (loserId)  finalResults.push({ rank: 2, fencerId: loserId,  note: '準優勝' });
-  }
-  const thirdPlaceMatch = deMatches.find(m => m.isThirdPlace);
-  if (thirdPlaceMatch?.winner) {
-    const winnerId = thirdPlaceMatch.winner === 'A' ? thirdPlaceMatch.fencerAId : thirdPlaceMatch.fencerBId;
-    const loserId  = thirdPlaceMatch.winner === 'A' ? thirdPlaceMatch.fencerBId : thirdPlaceMatch.fencerAId;
-    if (winnerId) finalResults.push({ rank: 3, fencerId: winnerId, note: '3位' });
-    if (loserId)  finalResults.push({ rank: 4, fencerId: loserId,  note: '4位' });
-  } else if (maxRound >= 2) {
-    const semiMatches = deMatches.filter(m => m.round === maxRound - 1 && !m.isThirdPlace);
-    let rank = 3;
-    for (const semi of semiMatches) {
-      if (semi.winner) {
-        const loserId = semi.winner === 'A' ? semi.fencerBId : semi.fencerAId;
-        if (loserId) finalResults.push({ rank, fencerId: loserId, note: `${rank}位` });
-        rank++;
-      }
-    }
-  }
+  const finalResults = calcOverallRankings(
+    tournament.deMatches,
+    statsWithAdv,
+    tournament.dePhase.thirdPlace,
+  )
+    .sort((a, b) => a.finalRank - b.finalRank)
+    .map(result => ({
+      rank: result.finalRank,
+      fencerId: result.fencerId,
+      note: result.finalRank === 1 ? '優勝' : result.finalRank === 2 ? '準優勝' : `${result.finalRank}位`,
+    }));
 
   const fencerName = (id: string) => {
     const f = tournament.fencers.find(f => f.id === id);

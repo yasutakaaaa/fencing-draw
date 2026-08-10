@@ -16,7 +16,13 @@ export function categoryLabel(t: { weapon: Weapon; gender: Gender; ageCategory: 
 
 import { assignPools } from '../utils/pooling';
 import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
-import { buildBracket, advanceWinner, revertDEMatch as revertDEMatchUtil } from '../utils/bracket';
+import {
+  buildBracket,
+  advanceWinner,
+  ensureClassificationMatches,
+  revertDEMatch as revertDEMatchUtil,
+} from '../utils/bracket';
+import { normalizeClassificationPlacements } from '../utils/classification';
 
 function generateId() {
   return Math.random().toString(36).slice(2, 10);
@@ -26,7 +32,7 @@ function generateId() {
 function defaultPhases(): PhaseConfig[] {
   return [
     { id: generateId(), type: 'pool', maxPoolSize: 7, advancement: { type: 'percent', value: 70 } },
-    { id: generateId(), type: 'de', thirdPlace: true, classification: false, classificationPlacements: [] },
+    { id: generateId(), type: 'de', thirdPlace: true, classification: false, classificationPlacements: [4] },
   ];
 }
 
@@ -52,15 +58,37 @@ function defaultTournament(id?: string): Tournament {
 function migrateTournament(raw: any): Tournament {
   if (Array.isArray(raw.phases)) {
     const fencers = (raw.fencers ?? []).map(stripLegacyFencer);
-    const phases = raw.phases.map((p: PhaseConfig) =>
-      p.type === 'de' && !(p as DEPhaseConfig).classificationPlacements
-        ? { ...(p as DEPhaseConfig), classificationPlacements: [] }
-        : p
-    );
+    const phases: PhaseConfig[] = raw.phases.map((phase: PhaseConfig) => {
+      if (phase.type !== 'de') return phase;
+      const stored = (phase as DEPhaseConfig).classificationPlacements;
+      const placements = normalizeClassificationPlacements(
+        Array.isArray(stored) && stored.length > 0 ? stored : (phase.thirdPlace ? [4] : []),
+      );
+      return {
+        ...phase,
+        thirdPlace: placements.includes(4),
+        classification: placements.some(level => level > 4),
+        classificationPlacements: placements,
+      };
+    });
     // 3名DEでは3位決定戦が成立しないため、旧データに残ったTBD試合を補正する。
     const phaseRuntimes = (raw.phaseRuntimes ?? []).map((runtime: PhaseRuntime) => {
-      if (runtime.type !== 'de' || (runtime.inputFencerIds?.length ?? 0) >= 4) return runtime;
-      return { ...runtime, deMatches: runtime.deMatches.filter(match => !match.isThirdPlace) };
+      if (runtime.type !== 'de') return runtime;
+      const entrantCount = runtime.inputFencerIds?.length ?? 0;
+      if (entrantCount < 4) {
+        return { ...runtime, deMatches: runtime.deMatches.filter(match => !match.isThirdPlace) };
+      }
+      const config = phases.find(phase => phase.id === runtime.phaseId && phase.type === 'de') as DEPhaseConfig | undefined;
+      const runtimePhaseIndex = phases.findIndex(phase => phase.id === runtime.phaseId);
+      if (raw.activePhaseIdx !== runtimePhaseIndex) return runtime;
+      return {
+        ...runtime,
+        deMatches: ensureClassificationMatches(
+          runtime.deMatches,
+          entrantCount,
+          config?.classificationPlacements ?? [],
+        ),
+      };
     });
     const isResultsPhase = raw.activePhaseIdx >= phases.length;
     return {
@@ -101,7 +129,8 @@ function migrateTournament(raw: any): Tournament {
   }
 
   if (raw.dePhase) {
-    phases.push({ id: dePhaseId, type: 'de', thirdPlace: raw.dePhase.thirdPlace ?? true, classification: false, classificationPlacements: [] });
+    const thirdPlace = raw.dePhase.thirdPlace ?? true;
+    phases.push({ id: dePhaseId, type: 'de', thirdPlace, classification: false, classificationPlacements: thirdPlace ? [4] : [] });
     const deMatches: DEMatch[] = raw.deMatches ?? [];
     if (deMatches.length > 0) {
       const firstRoundMatches = deMatches.filter((m: DEMatch) => m.round === 0 && !m.isBye);
@@ -110,7 +139,7 @@ function migrateTournament(raw: any): Tournament {
       phaseRuntimes.push({ phaseId: dePhaseId, type: 'de', deMatches, inputFencerIds });
     }
   } else {
-    phases.push({ id: dePhaseId, type: 'de', thirdPlace: true, classification: false, classificationPlacements: [] });
+    phases.push({ id: dePhaseId, type: 'de', thirdPlace: true, classification: false, classificationPlacements: [4] });
   }
 
   let activePhaseIdx = -1;
@@ -930,7 +959,8 @@ export const useStore = create<StoreState>()((set, get) => {
               touchesScored: 0, touchesReceived: 0, indicator: 0,
               poolRank: index + 1, globalRank: index + 1, advanced: true,
             }));
-            const deMatches = buildBracket(fakeStats, (firstConfig as DEPhaseConfig).thirdPlace);
+            const deConfig = firstConfig as DEPhaseConfig;
+            const deMatches = buildBracket(fakeStats, deConfig.thirdPlace, deConfig.classificationPlacements);
             newRuntime = { phaseId: firstConfig.id, type: 'de', deMatches, inputFencerIds };
           }
           const existingRuntimes = tournament.phaseRuntimes.filter(runtime => runtime.phaseId !== firstConfig.id);
@@ -977,7 +1007,7 @@ export const useStore = create<StoreState>()((set, get) => {
               touchesScored: 0, touchesReceived: 0, indicator: 0,
               poolRank: index + 1, globalRank: index + 1, advanced: true,
             }));
-            const deMatches = buildBracket(fakeStats, nextConfig.thirdPlace);
+            const deMatches = buildBracket(fakeStats, nextConfig.thirdPlace, nextConfig.classificationPlacements);
             newRuntime = { phaseId: nextConfig.id, type: 'de', deMatches, inputFencerIds: advancedIds };
           }
           const existingRuntimes = tournament.phaseRuntimes.filter(runtime => runtime.phaseId !== nextConfig.id);
@@ -1178,6 +1208,6 @@ export function useTournament() {
   return {
     ...raw, appPhase, pools, deMatches,
     poolPhase: (poolPhase ?? { id: '', type: 'pool' as const, maxPoolSize: 7, advancement: { type: 'percent' as const, value: 70 } }),
-    dePhase:   (dePhase   ?? { id: '', type: 'de'   as const, thirdPlace: true, classification: false, classificationPlacements: [] }),
+    dePhase:   (dePhase   ?? { id: '', type: 'de'   as const, thirdPlace: true, classification: false, classificationPlacements: [4] }),
   };
 }

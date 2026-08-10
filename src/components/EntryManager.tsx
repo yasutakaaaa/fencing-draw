@@ -1,6 +1,11 @@
 import { useState, useRef } from 'react';
 import { useStore, useTournament } from '../store/useStore';
 import type { Fencer, Weapon, Gender, AgeCategory, TournamentFormat, PoolPhaseConfig, DEPhaseConfig, PhaseConfig } from '../types';
+import {
+  normalizeClassificationPlacements,
+  toggleClassificationPlacement,
+  type ClassificationLevel,
+} from '../utils/classification';
 
 function parseCSV(text: string): string[][] {
   const rows: string[][] = [];
@@ -32,6 +37,11 @@ function parseCSV(text: string): string[][] {
 const WEAPONS: Weapon[] = ['フルーレ', 'エペ', 'サーブル'];
 const GENDERS: Gender[] = ['男子', '女子', '混合'];
 const AGE_CATEGORIES: AgeCategory[] = ['ベテラン', 'シニア', 'ジュニア', 'カデ', 'その他'];
+const CLASSIFICATION_OPTIONS: Array<{ level: ClassificationLevel; label: string; detail: string }> = [
+  { level: 4, label: '3位まで', detail: '3位・4位を決定' },
+  { level: 8, label: '5-8位まで', detail: '3位決定戦に加えて5-8位を決定' },
+  { level: 16, label: '9-16位まで', detail: '上位の順位決定戦もすべて実施' },
+];
 
 function generateId() { return Math.random().toString(36).slice(2, 10); }
 
@@ -62,7 +72,7 @@ function PhaseBuilder({ phases, onChange }: {
       type: 'de',
       thirdPlace: true,
       classification: false,
-      classificationPlacements: [],
+      classificationPlacements: [4],
     };
     onChange([...phases, newPhase]);
   };
@@ -191,77 +201,37 @@ function PhaseBuilder({ phases, onChange }: {
 
             {/* DE設定 */}
             {phase.type === 'de' && (
-              <div className="space-y-3">
-                <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="w-4 h-4 accent-blue-600"
-                    checked={phase.thirdPlace}
-                    onChange={e => updatePhase(phase.id, { thirdPlace: e.target.checked })}
-                  />
-                  3位決定戦あり
-                </label>
-                {/* 順位決定トーナメント */}
-                <div>
-                  <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer mb-2">
-                    <input
-                      type="checkbox"
-                      className="w-4 h-4 accent-blue-600"
-                      checked={(phase.classificationPlacements?.length ?? 0) > 0}
-                      onChange={e => {
-                        if (e.target.checked) {
-                          updatePhase(phase.id, { classificationPlacements: [4] });
-                        } else {
-                          updatePhase(phase.id, { classificationPlacements: [] });
-                        }
-                      }}
-                    />
-                    順位決定トーナメントを実施
-                  </label>
-                  {(phase.classificationPlacements?.length ?? 0) > 0 && (
-                    <div className="ml-6 space-y-1">
-                      <p className="text-xs text-gray-500 mb-1.5">実施する順位決定戦を選択:</p>
-                      {[
-                        { level: 4,  label: '3位決定戦（3位 / 4位）' },
-                        { level: 8,  label: '5-8位決定戦' },
-                        { level: 16, label: '9-16位決定戦' },
-                        { level: 32, label: '17-32位決定戦' },
-                        { level: 64, label: '33-64位決定戦' },
-                      ].map(({ level, label }) => {
-                        const placements = phase.classificationPlacements ?? [];
-                        const checked = placements.includes(level);
-                        const parentLevel = level / 2;
-                        const parentEnabled = level === 4 || placements.includes(parentLevel);
-                        return (
-                          <label key={level} className={`flex items-center gap-2 text-xs cursor-pointer ${!parentEnabled ? 'opacity-40' : 'text-gray-700'}`}>
-                            <input
-                              type="checkbox"
-                              className="w-3.5 h-3.5 accent-blue-500"
-                              checked={checked}
-                              disabled={!parentEnabled}
-                              onChange={e => {
-                                if (e.target.checked) {
-                                  // 上位レベルも必ず含む
-                                  const next = new Set([...placements, level]);
-                                  if (level >= 8) next.add(level / 2);
-                                  if (level >= 16) next.add(level / 4);
-                                  if (level >= 32) next.add(level / 8);
-                                  if (level >= 64) next.add(level / 16);
-                                  updatePhase(phase.id, { classificationPlacements: [...next].sort((a, b) => a - b) });
-                                } else {
-                                  // 下位レベルも除去
-                                  const next = placements.filter(l => l < level && l * 2 !== level);
-                                  updatePhase(phase.id, { classificationPlacements: next });
-                                }
-                              }}
-                            />
-                            {label}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
+              <div>
+                <p className="text-sm font-medium text-gray-700 mb-2">順位決定戦</p>
+                <div className="space-y-2">
+                  {CLASSIFICATION_OPTIONS.map(({ level, label, detail }) => {
+                    const placements = normalizeClassificationPlacements(phase.classificationPlacements);
+                    return (
+                      <label key={level} className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 mt-0.5 accent-blue-600"
+                          checked={placements.includes(level)}
+                          onChange={event => {
+                            const next = toggleClassificationPlacement(placements, level, event.target.checked);
+                            updatePhase(phase.id, {
+                              thirdPlace: next.includes(4),
+                              classification: next.some(candidate => candidate > 4),
+                              classificationPlacements: next,
+                            });
+                          }}
+                        />
+                        <span>
+                          <span className="font-medium">{label}</span>
+                          <span className="block text-xs text-gray-400">{detail}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
+                <p className="text-xs text-gray-400 mt-2">
+                  下位の順位まで選ぶと、上位の順位決定戦も自動で選択されます。すべて外すと順位決定戦は行いません。
+                </p>
               </div>
             )}
           </div>

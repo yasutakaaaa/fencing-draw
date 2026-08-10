@@ -1,4 +1,5 @@
 import type { Tournament, Pool, DEMatch, FencerStats } from '../types';
+import { calcOverallRankings } from './ranking';
 
 type TournamentView = Tournament & { pools: Pool[]; deMatches: DEMatch[] };
 
@@ -84,19 +85,31 @@ export function exportDEResultsCSV(tournament: TournamentView): string {
   lines.push(row('ラウンド', '対戦位置', '選手A', 'スコアA', 'スコアB', '選手B', '勝者', 'BYE', '3位決定戦'));
 
   const matches = tournament.deMatches;
-  const maxRound = matches.filter(m => !m.isThirdPlace).reduce((mx, m) => Math.max(mx, m.round), 0);
+  const maxRound = matches
+    .filter(m => !m.isThirdPlace && m.classificationLevel === undefined)
+    .reduce((mx, m) => Math.max(mx, m.round), 0);
 
   const sorted = [...matches].sort((a, b) => {
-    if (a.isThirdPlace) return 1;
-    if (b.isThirdPlace) return -1;
+    const groupA = a.classificationLevel !== undefined ? 2 : a.isThirdPlace ? 1 : 0;
+    const groupB = b.classificationLevel !== undefined ? 2 : b.isThirdPlace ? 1 : 0;
+    if (groupA !== groupB) return groupA - groupB;
+    if ((a.classificationLevel ?? 0) !== (b.classificationLevel ?? 0)) {
+      return (a.classificationLevel ?? 0) - (b.classificationLevel ?? 0);
+    }
     if (a.round !== b.round) return a.round - b.round;
+    if ((a.placementStart ?? 0) !== (b.placementStart ?? 0)) return (a.placementStart ?? 0) - (b.placementStart ?? 0);
     return a.position - b.position;
   });
 
   for (const m of sorted) {
     const winnerName = m.winner ? fencerName(tournament, m.winner === 'A' ? m.fencerAId : m.fencerBId) : '';
+    const matchLabel = m.isThirdPlace
+      ? '3位決定戦'
+      : m.classificationLevel !== undefined
+        ? `${m.placementStart}-${m.placementEnd}位決定戦`
+        : roundLabel(m.round, maxRound);
     lines.push(row(
-      m.isThirdPlace ? '3位決定戦' : roundLabel(m.round, maxRound),
+      matchLabel,
       m.isThirdPlace ? '' : m.position + 1,
       fencerName(tournament, m.fencerAId),
       m.scoreA ?? '',
@@ -115,12 +128,16 @@ export function exportFinalCSV(tournament: TournamentView, stats: FencerStats[])
   const lines: string[] = [];
   lines.push(row('順位', '氏名', 'ふりがな', '所属', '勝率', '指数', '得点'));
 
-  const sorted = [...stats].sort((a, b) => a.globalRank - b.globalRank);
-  for (const s of sorted) {
-    const f = findFencer(tournament, s.fencerId);
+  const dePhase = [...tournament.phases].reverse().find(phase => phase.type === 'de');
+  const rankings = calcOverallRankings(tournament.deMatches, stats, dePhase?.thirdPlace ?? false)
+    .sort((a, b) => a.finalRank - b.finalRank);
+  for (const ranking of rankings) {
+    const s = stats.find(stat => stat.fencerId === ranking.fencerId);
+    if (!s) continue;
+    const f = findFencer(tournament, ranking.fencerId);
     lines.push(row(
-      s.globalRank,
-      fencerName(tournament, s.fencerId),
+      ranking.finalRank,
+      fencerName(tournament, ranking.fencerId),
       f ? `${f.lastNameKana}${f.firstNameKana}` : '',
       f?.club ?? '',
       s.vm.toFixed(3), s.indicator, s.touchesScored,

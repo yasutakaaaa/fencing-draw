@@ -72,7 +72,10 @@ export interface DEMatch {
   winner: 'A' | 'B' | null;
   isBye: boolean;
   isThirdPlace?: boolean;
-  classificationLevel?: number;  // 5=5-8位, 9=9-16位 etc.
+  classificationLevel?: number;  // 8=5-8位, 16=9-16位
+  classificationRound?: number;
+  placementStart?: number;
+  placementEnd?: number;
 }
 
 // ── Phase configs (設定のみ、データなし) ──────────────────────────────
@@ -88,7 +91,7 @@ export interface DEPhaseConfig {
   type: 'de';
   thirdPlace: boolean;
   classification: boolean;
-  classificationPlacements: number[];  // [4]=3位, [4,8]=3位+5-8位, etc.
+  classificationPlacements: number[];  // [4]=3-4位, [4,8]=3-8位, [4,8,16]=3-16位
 }
 
 export type PhaseConfig = PoolPhaseConfig | DEPhaseConfig;

@@ -112,7 +112,7 @@ export function calcFinalRankings(
   poolGlobalStats: FencerStats[],
   hasThirdPlace: boolean,
 ): Array<{ fencerId: string; finalRank: number; withdrawn?: boolean }> {
-  const mainMatches = deMatches.filter(m => !m.isBye && !m.isThirdPlace);
+  const mainMatches = deMatches.filter(m => !m.isBye && !m.isThirdPlace && m.classificationLevel === undefined);
   const thirdPlaceMatch = deMatches.find(m => m.isThirdPlace);
 
   if (mainMatches.length === 0) return [];
@@ -120,54 +120,94 @@ export function calcFinalRankings(
   const maxRound = mainMatches.reduce((mx, m) => Math.max(mx, m.round), 0);
   const finalMatch = mainMatches.find(m => m.round === maxRound);
   const results: Array<{ fencerId: string; finalRank: number; withdrawn?: boolean }> = [];
-  let nextRank = 1;
+  const ranked = new Set<string>();
+  const addResult = (fencerId: string | null, finalRank: number) => {
+    if (!fencerId || ranked.has(fencerId)) return;
+    results.push({ fencerId, finalRank });
+    ranked.add(fencerId);
+  };
 
   // 1位: 決勝勝者, 2位: 決勝敗者
   if (finalMatch?.winner) {
     const winnerId = finalMatch.winner === 'A' ? finalMatch.fencerAId : finalMatch.fencerBId;
     const loserId  = finalMatch.winner === 'A' ? finalMatch.fencerBId : finalMatch.fencerAId;
-    if (winnerId) results.push({ fencerId: winnerId, finalRank: nextRank++ });
-    if (loserId)  results.push({ fencerId: loserId,  finalRank: nextRank++ });
+    addResult(winnerId, 1);
+    addResult(loserId, 2);
   }
 
   // 3位/4位: 3位決定戦あり
   if (hasThirdPlace && thirdPlaceMatch?.winner) {
     const w = thirdPlaceMatch.winner === 'A' ? thirdPlaceMatch.fencerAId : thirdPlaceMatch.fencerBId;
     const l = thirdPlaceMatch.winner === 'A' ? thirdPlaceMatch.fencerBId : thirdPlaceMatch.fencerAId;
-    if (w) results.push({ fencerId: w, finalRank: nextRank++ });
-    if (l) results.push({ fencerId: l, finalRank: nextRank++ });
+    addResult(w, 3);
+    addResult(l, 4);
   } else if ((!hasThirdPlace || !thirdPlaceMatch) && maxRound >= 2) {
     // 3位決定戦なし、または3名DE: 準決勝敗者を3位とする
     const sfLosers = mainMatches
       .filter(m => m.round === maxRound - 1 && m.winner !== null)
       .map(m => (m.winner === 'A' ? m.fencerBId : m.fencerAId))
       .filter((id): id is string => id !== null);
-    _sortByPoolRank(sfLosers, poolGlobalStats).forEach(id =>
-      results.push({ fencerId: id, finalRank: nextRank }),
-    );
-    nextRank += sfLosers.length;
+    _sortByPoolRank(sfLosers, poolGlobalStats).forEach(id => addResult(id, 3));
   }
 
-  // それ以前のラウンドの敗者 (準々決勝以下)
+  // 順位決定戦の最終試合は、勝者・敗者を指定順位へ直接割り当てる。
+  deMatches
+    .filter(match =>
+      match.classificationLevel !== undefined &&
+      match.placementStart !== undefined && match.placementEnd === match.placementStart + 1 &&
+      match.winner !== null
+    )
+    .sort((a, b) => (a.placementStart ?? 0) - (b.placementStart ?? 0))
+    .forEach(match => {
+      const winnerId = match.winner === 'A' ? match.fencerAId : match.fencerBId;
+      const loserId = match.winner === 'A' ? match.fencerBId : match.fencerAId;
+      addResult(winnerId, match.placementStart!);
+      addResult(loserId, match.placementEnd!);
+    });
+
+  // 順位決定戦を行わなかった同一ラウンド敗者はプール総合順位で並べる。
   for (let round = maxRound - 2; round >= 1; round--) {
     const losers = mainMatches
       .filter(m => m.round === round && m.winner !== null)
       .map(m => (m.winner === 'A' ? m.fencerBId : m.fencerAId))
       .filter((id): id is string => id !== null);
     if (losers.length === 0) continue;
-    _sortByPoolRank(losers, poolGlobalStats).forEach(id =>
-      results.push({ fencerId: id, finalRank: nextRank++ }),
-    );
+    const firstRank = Math.pow(2, maxRound - round) + 1;
+    const lastRank = firstRank + losers.length - 1;
+    const occupiedRanks = new Set(results
+      .filter(result => result.finalRank >= firstRank && result.finalRank <= lastRank)
+      .map(result => result.finalRank));
+    const availableRanks = Array.from(
+      { length: losers.length },
+      (_, index) => firstRank + index,
+    ).filter(rank => !occupiedRanks.has(rank));
+    _sortByPoolRank(losers.filter(id => !ranked.has(id)), poolGlobalStats)
+      .forEach((id, index) => addResult(id, availableRanks[index]));
   }
 
   // 棄権選手は最下位
-  const ranked = new Set(results.map(r => r.fencerId));
+  let nextRank = Math.max(0, ...results.map(result => result.finalRank)) + 1;
   poolGlobalStats
     .filter(s => s.withdrawn && !ranked.has(s.fencerId))
     .sort((a, b) => a.globalRank - b.globalRank)
     .forEach(s => results.push({ fencerId: s.fencerId, finalRank: nextRank++, withdrawn: true }));
 
   return results;
+}
+
+export function calcOverallRankings(
+  deMatches: DEMatch[],
+  poolGlobalStats: FencerStats[],
+  hasThirdPlace: boolean,
+): Array<{ fencerId: string; finalRank: number; withdrawn?: boolean }> {
+  const deResults = calcFinalRankings(deMatches, poolGlobalStats, hasThirdPlace);
+  const ranked = new Set(deResults.map(result => result.fencerId));
+  let nextRank = Math.max(0, ...deResults.map(result => result.finalRank)) + 1;
+  const poolOnlyResults = poolGlobalStats
+    .filter(stat => !ranked.has(stat.fencerId))
+    .sort((a, b) => a.globalRank - b.globalRank)
+    .map(stat => ({ fencerId: stat.fencerId, finalRank: nextRank++, withdrawn: stat.withdrawn }));
+  return [...deResults, ...poolOnlyResults];
 }
 
 function _sortByPoolRank(fencerIds: string[], stats: FencerStats[]): string[] {

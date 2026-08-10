@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildBracket } from './bracket';
 import { advanceWinner } from './bracket';
-import { calcFinalRankings } from './ranking';
+import { calcFinalRankings, calcOverallRankings } from './ranking';
 import type { FencerStats, DEMatch } from '../types';
 
 // 8名の FencerStats (全員 advanced=true, pool 順位順)
@@ -24,10 +24,14 @@ function make8Stats(): FencerStats[] {
 // 全試合を「上位シードが勝つ」ように進行させる
 function playAllMatches(matches: DEMatch[]): DEMatch[] {
   let current = [...matches];
-  const maxRound = Math.max(...current.filter(m => !m.isThirdPlace).map(m => m.round));
+  const maxRound = Math.max(...current
+    .filter(m => !m.isThirdPlace && m.classificationLevel === undefined)
+    .map(m => m.round));
 
   for (let r = 1; r <= maxRound; r++) {
-    const roundMatches = current.filter(m => m.round === r && !m.isThirdPlace && !m.isBye);
+    const roundMatches = current.filter(m =>
+      m.round === r && !m.isThirdPlace && m.classificationLevel === undefined && !m.isBye
+    );
     for (const m of roundMatches) {
       if (m.winner !== null) continue; // bye は skip
       if (!m.fencerAId || !m.fencerBId) continue;
@@ -47,6 +51,34 @@ function playAllMatches(matches: DEMatch[]): DEMatch[] {
     const bNum = parseInt(third.fencerBId.replace('f', ''));
     const w: 'A' | 'B' = aNum < bNum ? 'A' : 'B';
     current = current.map(m => m.id === third.id ? { ...m, winner: w, scoreA: 15, scoreB: 11 } : m);
+  }
+
+  const classificationLevels = [...new Set(current
+    .map(match => match.classificationLevel)
+    .filter((level): level is number => level !== undefined))].sort((a, b) => a - b);
+  for (const level of classificationLevels) {
+    const roundCount = Math.max(...current
+      .filter(match => match.classificationLevel === level)
+      .map(match => match.classificationRound ?? match.round));
+    for (let round = 1; round <= roundCount; round++) {
+      const roundMatches = current.filter(match =>
+        match.classificationLevel === level &&
+        (match.classificationRound ?? match.round) === round &&
+        match.winner === null
+      );
+      for (const match of roundMatches) {
+        if (!match.fencerAId || !match.fencerBId) continue;
+        const aNum = parseInt(match.fencerAId.replace('f', ''));
+        const bNum = parseInt(match.fencerBId.replace('f', ''));
+        const winner: 'A' | 'B' = aNum < bNum ? 'A' : 'B';
+        current = advanceWinner(
+          current.map(candidate => candidate.id === match.id
+            ? { ...candidate, winner, scoreA: winner === 'A' ? 15 : 10, scoreB: winner === 'A' ? 10 : 15 }
+            : candidate),
+          match.id,
+        );
+      }
+    }
   }
 
   return current;
@@ -150,5 +182,34 @@ describe('calcFinalRankings - 途中棄権あり', () => {
     expect(f8?.withdrawn).toBe(true);
     const maxRank = Math.max(...results.map(r => r.finalRank));
     expect(f8?.finalRank).toBe(maxRank);
+  });
+});
+
+describe('calcFinalRankings - 16名の順位決定戦', () => {
+  it('3位から16位までを順位決定戦の結果で一意に決定する', () => {
+    const stats = Array.from({ length: 16 }, (_, index) => ({
+      ...make8Stats()[index % 8],
+      fencerId: `f${index + 1}`,
+      poolRank: index + 1,
+      globalRank: index + 1,
+      advanced: true,
+    }));
+    const played = playAllMatches(buildBracket(stats, true, [4, 8, 16]));
+    const results = calcFinalRankings(played, stats, true).sort((a, b) => a.finalRank - b.finalRank);
+
+    expect(results).toHaveLength(16);
+    expect(results.map(result => result.finalRank)).toEqual(Array.from({ length: 16 }, (_, index) => index + 1));
+  });
+});
+
+describe('calcOverallRankings - プール敗退者を含む全体順位', () => {
+  it('DE進出者の後にプール総合順位順で敗退者を並べる', () => {
+    const stats = make8Stats().map(stat => ({ ...stat, advanced: stat.globalRank <= 4 }));
+    const played = playAllMatches(buildBracket(stats, true, [4]));
+    const results = calcOverallRankings(played, stats, true).sort((a, b) => a.finalRank - b.finalRank);
+
+    expect(results).toHaveLength(8);
+    expect(results.map(result => result.finalRank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(results.slice(4).map(result => result.fencerId)).toEqual(['f5', 'f6', 'f7', 'f8']);
   });
 });

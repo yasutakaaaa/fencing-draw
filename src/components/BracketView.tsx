@@ -1,7 +1,7 @@
 import { useStore, useTournament } from '../store/useStore';
 import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
 import { exportDEResultsCSV, downloadCSV } from '../utils/csv';
-import { printDEResults } from '../utils/pdf';
+import { printDEBracketSheets, printDEResults } from '../utils/pdf';
 import type { DEMatch } from '../types';
 import { useState } from 'react';
 
@@ -117,10 +117,14 @@ function MatchCard({
 }
 
 export default function BracketView() {
-  const { goToPreviousPhase, startNextPhase, updateDEMatch, confirmDEMatch, revertDEMatch } = useStore();
+  const {
+    events, currentEventId,
+    goToPreviousPhase, startNextPhase, updateDEMatch, confirmDEMatch, revertDEMatch,
+  } = useStore();
   const tournament = useTournament();
   if (!tournament) return null;
   const { deMatches, dePhase } = tournament;
+  const event = events.find(item => item.id === currentEventId);
 
   const globalStats = calcGlobalStats(tournament.pools, tournament.fencers);
   const advancement = tournament.poolPhase?.advancement;
@@ -137,9 +141,15 @@ export default function BracketView() {
     return `[${seed}] ${f.lastName}${f.firstName}`;
   };
 
-  const mainMatches = deMatches.filter(m => !m.isThirdPlace);
+  const mainMatches = deMatches.filter(m => !m.isThirdPlace && m.classificationLevel === undefined);
   const thirdPlaceMatch = deMatches.find(m => m.isThirdPlace);
+  const classificationMatches = deMatches.filter(m => m.classificationLevel !== undefined);
+  const classificationLevels = [...new Set(classificationMatches.map(match => match.classificationLevel!))]
+    .sort((a, b) => a - b);
   const maxRound = mainMatches.length > 0 ? Math.max(...mainMatches.map(m => m.round)) : 0;
+  const allRequiredMatchesComplete = deMatches
+    .filter(match => !match.isBye)
+    .every(match => match.winner !== null);
 
   const roundLabel = (round: number) => {
     if (round === maxRound) return '決勝';
@@ -150,7 +160,8 @@ export default function BracketView() {
 
   const base = tournament.name || '大会';
   const handleCSV = () => downloadCSV(exportDEResultsCSV(tournament), `${base}_DEスコア.csv`);
-  const handlePDF = () => printDEResults(tournament, statsWithAdv);
+  const handleResultsPDF = () => printDEResults(tournament, statsWithAdv);
+  const handleBracketPDF = () => printDEBracketSheets(tournament, event);
 
   return (
     <div className="space-y-4">
@@ -159,7 +170,7 @@ export default function BracketView() {
           <h2 className="text-xl font-bold text-gray-800">トーナメント（DE）</h2>
           <p className="text-sm text-gray-500">
             {statsWithAdv.filter(s => s.advanced).length}名 ·
-            ブラケットサイズ {deMatches.filter(m => !m.isThirdPlace && m.round === 1).length * 2}
+            ブラケットサイズ {mainMatches.filter(m => m.round === 1).length * 2}
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
@@ -172,13 +183,21 @@ export default function BracketView() {
           <div className="flex items-center gap-1 border border-gray-200 rounded-lg overflow-hidden">
             <span className="text-xs text-gray-400 pl-2 pr-1">DE結果</span>
             <button className="text-xs font-medium bg-gray-50 hover:bg-gray-100 text-gray-600 px-2 py-1.5 border-l border-gray-200" onClick={handleCSV}>CSV</button>
-            <button className="text-xs font-medium bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 border-l border-gray-200" onClick={handlePDF}>PDF</button>
+            <button className="text-xs font-medium bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 border-l border-gray-200" onClick={handleResultsPDF}>PDF</button>
           </div>
           <button
-            className="text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg"
-            onClick={startNextPhase}
+            className="text-xs font-medium bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 px-3 py-2 rounded-lg"
+            onClick={handleBracketPDF}
           >
-            最終順位を見る →
+            トーナメント表PDF
+          </button>
+          <button
+            className="text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white px-4 py-1.5 rounded-lg"
+            onClick={startNextPhase}
+            disabled={!allRequiredMatchesComplete}
+            title={allRequiredMatchesComplete ? undefined : '順位決定戦を含むすべての試合を確定してください'}
+          >
+            {allRequiredMatchesComplete ? '最終順位を見る →' : '全試合を確定してください'}
           </button>
         </div>
       </div>
@@ -223,6 +242,47 @@ export default function BracketView() {
           />
         </div>
       )}
+
+      {classificationLevels.map(level => {
+        const levelMatches = classificationMatches.filter(match => match.classificationLevel === level);
+        const roundCount = Math.max(...levelMatches.map(match => match.classificationRound ?? match.round));
+        return (
+          <div key={level} className="border border-purple-200 rounded-xl p-4 bg-purple-50">
+            <h3 className="text-sm font-bold text-purple-700 mb-3">{level / 2 + 1}-{level}位決定戦</h3>
+            <div className="overflow-x-auto">
+              <div className="flex gap-8 min-w-max pb-2">
+                {Array.from({ length: roundCount }, (_, index) => index + 1).map(classificationRound => {
+                  const roundMatches = levelMatches
+                    .filter(match => (match.classificationRound ?? match.round) === classificationRound)
+                    .sort((a, b) => (a.placementStart ?? 0) - (b.placementStart ?? 0) || a.position - b.position);
+                  return (
+                    <div key={classificationRound} className="flex flex-col gap-3">
+                      <h4 className="text-xs font-semibold text-purple-600 text-center">
+                        {classificationRound === roundCount ? '順位確定戦' : `${classificationRound}回戦`}
+                      </h4>
+                      {roundMatches.map(match => (
+                        <div key={match.id}>
+                          <p className="text-[11px] text-purple-500 mb-1">
+                            {match.placementStart}-{match.placementEnd}位
+                          </p>
+                          <MatchCard
+                            key={`${match.id}:${match.scoreA}:${match.scoreB}:${match.winner}`}
+                            match={match}
+                            fencerName={fencerName}
+                            onUpdate={updates => updateDEMatch(match.id, updates)}
+                            onConfirm={() => confirmDEMatch(match.id)}
+                            onRevert={() => revertDEMatch(match.id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

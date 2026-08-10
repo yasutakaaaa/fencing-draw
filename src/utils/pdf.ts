@@ -1,5 +1,5 @@
 import type { Tournament, TournamentEvent, Pool, DEMatch, FencerStats, Fencer } from '../types';
-import { calcGlobalStats, calcPoolStats, getBoutOrder } from './ranking';
+import { calcGlobalStats, calcOverallRankings, calcPoolStats, getBoutOrder } from './ranking';
 
 type TournamentView = Tournament & { pools: Pool[]; deMatches: DEMatch[] };
 
@@ -94,7 +94,7 @@ body { margin: 0; font-size: 9px; }
 .bracket-sheet .sheet-header { margin-bottom: 1.5mm; }
 .bracket-columns { display: grid; gap: 4mm; height: 140mm; }
 .bracket-sheet[data-sheet-kind="final"] .bracket-columns,
-.bracket-sheet[data-sheet-kind="full"] .bracket-columns { height: 125mm; }
+.bracket-sheet[data-sheet-kind="full"] .bracket-columns { height: 115mm; }
 .bracket-round { min-width: 0; display: flex; flex-direction: column; }
 .bracket-round h2 { border: 0; color: #111; margin: 0 0 1.5mm; padding: 0; text-align: center; font-size: 10px; }
 .bracket-match-list { flex: 1; display: flex; flex-direction: column; justify-content: space-around; gap: 1mm; }
@@ -264,46 +264,43 @@ export interface DEPrintSheetPlan {
 }
 
 export function buildDEPrintPlan(matches: DEMatch[]): DEPrintSheetPlan[] {
-  const mainMatches = matches.filter(match => !match.isThirdPlace);
+  const mainMatches = matches.filter(match => !match.isThirdPlace && match.classificationLevel === undefined);
   if (mainMatches.length === 0) return [];
   const firstRound = Math.min(...mainMatches.map(match => match.round));
   const maxRound = Math.max(...mainMatches.map(match => match.round));
   const bracketSize = mainMatches.filter(match => match.round === firstRound).length * 2;
-  if (bracketSize <= 16) {
+  const unresolvedRounds = mainMatches
+    .filter(match => !match.isBye && match.winner === null)
+    .map(match => match.round);
+  const startRound = unresolvedRounds.length > 0 ? Math.min(...unresolvedRounds) : maxRound;
+  const currentStageSize = bracketSize / Math.pow(2, startRound - firstRound);
+
+  if (currentStageSize <= 16) {
     return [{
-      kind: 'full', startRound: firstRound, endRound: maxRound,
-      inputStart: 0, inputCount: bracketSize, qualifierCount: 1, label: 'トーナメント表',
+      kind: 'full', startRound, endRound: maxRound,
+      inputStart: 0, inputCount: currentStageSize, qualifierCount: 1,
+      label: `ベスト${currentStageSize}以降`,
     }];
   }
 
-  const plan: DEPrintSheetPlan[] = [];
-  const best8Round = maxRound - 3;
-  let stageStartRound = firstRound;
-  let stageInputCount = bracketSize;
-  let blockNumber = 1;
+  const roundsToBest8 = Math.log2(currentStageSize / 8);
+  const roundsThisPrint = Math.min(4, Math.max(1, roundsToBest8));
+  const endRound = Math.min(maxRound, startRound + roundsThisPrint - 1);
+  const targetStageSize = currentStageSize / Math.pow(2, roundsThisPrint);
+  const pageCount = Math.ceil(currentStageSize / 16);
 
-  while (stageStartRound <= best8Round) {
-    const roundsThisStage = Math.min(3, best8Round - stageStartRound + 1);
-    const stageEndRound = stageStartRound + roundsThisStage - 1;
-    const pageCount = Math.ceil(stageInputCount / 16);
-    for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
-      const inputCount = Math.min(16, stageInputCount - pageIndex * 16);
-      plan.push({
-        kind: 'preliminary', startRound: stageStartRound, endRound: stageEndRound,
-        inputStart: pageIndex * 16, inputCount,
-        qualifierCount: inputCount / Math.pow(2, roundsThisStage),
-        label: `予選ブロック ${blockNumber++}`,
-      });
-    }
-    stageInputCount /= Math.pow(2, roundsThisStage);
-    stageStartRound = stageEndRound + 1;
-  }
-
-  plan.push({
-    kind: 'final', startRound: best8Round + 1, endRound: maxRound,
-    inputStart: 0, inputCount: 8, qualifierCount: 1, label: 'ベスト8以降',
+  return Array.from({ length: pageCount }, (_, pageIndex) => {
+    const inputCount = Math.min(16, currentStageSize - pageIndex * 16);
+    return {
+      kind: 'preliminary' as const,
+      startRound,
+      endRound,
+      inputStart: pageIndex * 16,
+      inputCount,
+      qualifierCount: inputCount / Math.pow(2, roundsThisPrint),
+      label: `ベスト${currentStageSize} → ベスト${targetStageSize} ブロック ${pageIndex + 1}`,
+    };
   });
-  return plan;
 }
 
 function deRoundLabel(round: number, firstRound: number, bracketSize: number) {
@@ -350,7 +347,7 @@ export function buildDEBracketSheetsHtml(tournament: Tournament, event?: PrintEv
     return `<section class="print-sheet empty-sheet" data-print-sheet="de-empty">トーナメント表がまだ作成されていません</section>`;
   }
 
-  const mainMatches = matches.filter(match => !match.isThirdPlace);
+  const mainMatches = matches.filter(match => !match.isThirdPlace && match.classificationLevel === undefined);
   const firstRound = Math.min(...mainMatches.map(match => match.round));
   const bracketSize = mainMatches.filter(match => match.round === firstRound).length * 2;
   const pools = latestPools(tournament);
@@ -364,7 +361,7 @@ export function buildDEBracketSheetsHtml(tournament: Tournament, event?: PrintEv
     const roundCount = sheet.endRound - sheet.startRound + 1;
     const note = sheet.kind === 'preliminary'
       ? `${preliminaryIndex}/${preliminaryCount} · この用紙から${sheet.qualifierCount}名が次へ進出`
-      : sheet.kind === 'final' ? 'ベスト8から優勝決定まで' : `${bracketSize}名トーナメント`;
+      : sheet.kind === 'final' ? 'ベスト8から優勝決定まで' : `ベスト${sheet.inputCount}から優勝決定まで`;
     const columns = Array.from({ length: roundCount }, (_, offset) => {
       const round = sheet.startRound + offset;
       const divisor = Math.pow(2, offset + 1);
@@ -508,7 +505,10 @@ export function printDEResults(tournament: TournamentView, stats: FencerStats[])
   };
 
   const allMatches = tournament.deMatches;
-  const maxRound = Math.max(...allMatches.filter(m => !m.isThirdPlace).map(m => m.round), 0);
+  const maxRound = Math.max(
+    ...allMatches.filter(m => !m.isThirdPlace && m.classificationLevel === undefined).map(m => m.round),
+    0,
+  );
   const roundLabel = (r: number) => {
     if (r === maxRound)     return '決勝';
     if (r === maxRound - 1) return '準決勝';
@@ -517,9 +517,14 @@ export function printDEResults(tournament: TournamentView, stats: FencerStats[])
   };
 
   const sorted = [...allMatches].sort((a, b) => {
-    if (a.isThirdPlace && !b.isThirdPlace) return 1;
-    if (!a.isThirdPlace && b.isThirdPlace) return -1;
+    const groupA = a.classificationLevel !== undefined ? 2 : a.isThirdPlace ? 1 : 0;
+    const groupB = b.classificationLevel !== undefined ? 2 : b.isThirdPlace ? 1 : 0;
+    if (groupA !== groupB) return groupA - groupB;
+    if ((a.classificationLevel ?? 0) !== (b.classificationLevel ?? 0)) {
+      return (a.classificationLevel ?? 0) - (b.classificationLevel ?? 0);
+    }
     if (a.round !== b.round) return a.round - b.round;
+    if ((a.placementStart ?? 0) !== (b.placementStart ?? 0)) return (a.placementStart ?? 0) - (b.placementStart ?? 0);
     return a.position - b.position;
   });
 
@@ -530,7 +535,11 @@ export function printDEResults(tournament: TournamentView, stats: FencerStats[])
 
   for (const m of sorted) {
     if (m.isBye) continue;
-    const rnd = m.isThirdPlace ? '3位決定戦' : roundLabel(m.round);
+    const rnd = m.isThirdPlace
+      ? '3位決定戦'
+      : m.classificationLevel !== undefined
+        ? `${m.placementStart}-${m.placementEnd}位決定戦`
+        : roundLabel(m.round);
     const wonA = m.winner === 'A';
     const winName = m.winner ? fname(wonA ? m.fencerAId : m.fencerBId) : '－';
     body += `<tr>` +
@@ -548,7 +557,9 @@ export function printDEResults(tournament: TournamentView, stats: FencerStats[])
 
 // ── 4. 最終順位 ──────────────────────────────────────────────────
 export function printFinalResults(tournament: TournamentView, stats: FencerStats[]) {
-  const sorted = [...stats].sort((a, b) => a.globalRank - b.globalRank);
+  const dePhase = [...tournament.phases].reverse().find(phase => phase.type === 'de');
+  const rankings = calcOverallRankings(tournament.deMatches, stats, dePhase?.thirdPlace ?? false)
+    .sort((a, b) => a.finalRank - b.finalRank);
 
   let body = header(tournament, '最終順位') +
     `<table><thead><tr>` +
@@ -556,13 +567,15 @@ export function printFinalResults(tournament: TournamentView, stats: FencerStats
     `<th>勝率</th><th>指数</th><th>得点</th>` +
     `</tr></thead><tbody>`;
 
-  for (const s of sorted) {
-    const f = tournament.fencers.find(x => x.id === s.fencerId);
+  for (const ranking of rankings) {
+    const s = stats.find(stat => stat.fencerId === ranking.fencerId);
+    if (!s) continue;
+    const f = tournament.fencers.find(x => x.id === ranking.fencerId);
     const name = f ? `${f.lastName}${f.firstName}` : '';
     const kana = f ? `${f.lastNameKana}${f.firstNameKana}` : '';
-    const cls = s.globalRank <= 3 ? `g${s.globalRank}` : '';
+    const cls = ranking.finalRank <= 3 ? `g${ranking.finalRank}` : '';
     body += `<tr class="${cls}">` +
-      `<td class="tc">${s.globalRank}</td>` +
+      `<td class="tc">${ranking.finalRank}</td>` +
       `<td>${esc(name)}</td>` +
       `<td>${esc(kana)}</td>` +
       `<td>${esc(f?.club ?? '')}</td>` +
