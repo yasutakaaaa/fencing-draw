@@ -17,7 +17,7 @@
 - Vercel（ホスティング、GitHub連携デプロイ）
 - Vitest / Playwright
 
-## Codexで開発を始める
+## 開発を始める
 
 このリポジトリはGitHubとVercelに接続済みです。ローカル開発に必要な値は `.env.local` に置き、Gitにはコミットしません。
 
