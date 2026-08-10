@@ -29,3 +29,9 @@ e2e/.auth/
 
 # Test screenshots (generated at runtime)
 e2e/screenshots/
+
+# Local PDF output from manual verification runs
+output/
+
+# Agent-tool local settings
+.claude/settings.local.json
