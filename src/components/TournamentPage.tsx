@@ -461,7 +461,7 @@ export default function TournamentPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-semibold text-gray-800 text-sm leading-tight">{label}</p>
-                      <p className="text-xs text-gray-400 mt-0.5">{cat.fencers.length}名エントリー</p>
+                      <p className="text-xs text-gray-400 mt-0.5">{cat.fencers.length}{cat.format === '団体' ? 'チーム' : '名'}エントリー</p>
                     </div>
                     <span className={`text-xs px-1.5 py-0.5 rounded shrink-0 ${STATUS_STYLE[statusBadge] ?? 'bg-gray-100 text-gray-500'}`}>
                       {statusBadge}

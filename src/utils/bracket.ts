@@ -259,6 +259,7 @@ function clearParticipantAndCascade(matches: DEMatch[], target: DEMatch | undefi
   target.scoreA = null;
   target.scoreB = null;
   delete target.pBlackSide;
+  delete target.teamBouts;
   if (oldWinnerId || oldLoserId) clearRoutedResult(matches, target, oldWinnerId, oldLoserId);
 }
 
@@ -307,8 +308,11 @@ export function revertDEMatch(matches: DEMatch[], matchId: string): DEMatch[] {
   const winnerId = match.winner === 'A' ? match.fencerAId : match.winner === 'B' ? match.fencerBId : null;
   const loserId = match.winner === 'A' ? match.fencerBId : match.winner === 'B' ? match.fencerAId : null;
   match.winner = null;
-  match.scoreA = null;
-  match.scoreB = null;
+  // 星取表の勝数は修正の土台として残す。
+  if (!match.teamBouts) {
+    match.scoreA = null;
+    match.scoreB = null;
+  }
   delete match.pBlackSide;
   clearRoutedResult(updated, match, winnerId, loserId);
   return updated;

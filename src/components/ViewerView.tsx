@@ -2,8 +2,12 @@ import { useState, useEffect, useCallback } from 'react';
 import { useStore, useTournament, categoryLabel } from '../store/useStore';
 import { calcGlobalStats, applyAdvancement, calcPoolStats, countPoolEntrants, getBoutOrder, calcOverallRankings, isPoolComplete } from '../utils/ranking';
 import type { Pool, Fencer, Bout, DEMatch } from '../types';
+
+/** 星取表のある試合を開く。団体の星取り方式以外では使わない。 */
+type SheetTarget = Pick<Bout, 'fencerAId' | 'fencerBId' | 'teamBouts'> | DEMatch;
 import LoginModal from './LoginModal';
 import Footer from './Footer';
+import TeamSheet from './TeamSheet';
 import { ActiveCalls } from './EventCalls';
 import CaptchaWidget from './CaptchaWidget';
 import { isCaptchaConfigured } from '../lib/captcha';
@@ -119,7 +123,7 @@ function FeuilleDePoule({ pool, fencers }: { pool: Pool; fencers: Fencer[] }) {
 }
 
 // ── 試合順序 ─────────────────────────────────────────────────────────
-function BoutSchedule({ pool, fencers }: { pool: Pool; fencers: Fencer[] }) {
+function BoutSchedule({ pool, fencers, onOpenSheet }: { pool: Pool; fencers: Fencer[]; onOpenSheet: (target: SheetTarget) => void }) {
   const poolFencers = pool.fencerIds
     .map(id => fencers.find(f => f.id === id))
     .filter(Boolean) as Fencer[];
@@ -145,7 +149,7 @@ function BoutSchedule({ pool, fencers }: { pool: Pool; fencers: Fencer[] }) {
     const aScore = isAFirst ? bout.scoreA : bout.scoreB;
     const bScore = isAFirst ? bout.scoreB : bout.scoreA;
     const aWon = (isAFirst && bout.winner === 'A') || (!isAFirst && bout.winner === 'B');
-    return { aScore, bScore, aWon };
+    return { aScore, bScore, aWon, bout };
   };
 
   return (
@@ -177,6 +181,9 @@ function BoutSchedule({ pool, fencers }: { pool: Pool; fencers: Fencer[] }) {
               <span className={`font-medium ${!result?.aWon && result ? 'text-blue-700' : 'text-gray-700'}`}>
                 {b}. {getFencerName(b)}
               </span>
+              {result?.bout.teamBouts && (
+                <button className="ml-auto text-blue-600 underline shrink-0" onClick={() => onOpenSheet(result.bout)}>星取表</button>
+              )}
             </div>
           );
         })}
@@ -198,14 +205,17 @@ function roundLabel(round: number, maxRound: number): string {
 }
 
 function DEMatchCard({
-  match, fname,
-}: { match: DEMatch; fname: (id: string | null) => string }) {
+  match, fname, onOpenSheet,
+}: { match: DEMatch; fname: (id: string | null) => string; onOpenSheet: (target: SheetTarget) => void }) {
   const nameA = match.fencerAId ? fname(match.fencerAId) || 'TBD' : 'TBD';
   const nameB = match.fencerBId ? fname(match.fencerBId) || 'TBD' : 'TBD';
   const hasResult = match.winner !== null;
 
   return (
-    <div className="bg-white border border-gray-200 rounded-lg overflow-hidden shadow-sm text-xs" style={{ width: MATCH_W, height: MATCH_H }}>
+    <div className="relative bg-white border border-gray-200 rounded-lg overflow-hidden shadow-sm text-xs" style={{ width: MATCH_W, height: MATCH_H }}>
+      {match.teamBouts && (
+        <button className="absolute inset-0 w-full h-full rounded-lg ring-inset hover:ring-2 ring-blue-400" aria-label={`${nameA} 対 ${nameB}の星取表`} title="星取表を表示" onClick={() => onOpenSheet(match)} />
+      )}
       {/* 上段: 選手A */}
       <div className={`flex items-center justify-between px-2 border-b border-gray-100 ${match.winner === 'A' ? 'bg-blue-50' : ''}`} style={{ height: MATCH_H / 2 }}>
         <span className={`truncate flex-1 min-w-0 ${match.winner === 'A' ? 'font-bold text-blue-800' : 'text-gray-700'} ${!match.fencerAId ? 'text-gray-300 italic' : ''}`}>
@@ -232,9 +242,10 @@ function DEMatchCard({
   );
 }
 
-function DEBracketView({ deMatches, fname }: {
+function DEBracketView({ deMatches, fname, onOpenSheet }: {
   deMatches: DEMatch[];
   fname: (id: string | null) => string;
+  onOpenSheet: (target: SheetTarget) => void;
 }) {
   const mainMatches = deMatches.filter(m => !m.isThirdPlace && m.classificationLevel === undefined);
   const thirdPlace  = deMatches.find(m => m.isThirdPlace);
@@ -290,7 +301,7 @@ function DEBracketView({ deMatches, fname }: {
           const left = colLeft(m.round);
           return (
             <div key={m.id} className="absolute" style={{ left, top }}>
-              <DEMatchCard match={m} fname={fname} />
+              <DEMatchCard match={m} fname={fname} onOpenSheet={onOpenSheet} />
             </div>
           );
         })}
@@ -300,7 +311,7 @@ function DEBracketView({ deMatches, fname }: {
       {thirdPlace && (
         <div className="mt-5 pt-4 border-t border-gray-100">
           <p className="text-xs font-semibold text-gray-400 mb-2">3位決定戦</p>
-          <DEMatchCard match={thirdPlace} fname={fname} />
+          <DEMatchCard match={thirdPlace} fname={fname} onOpenSheet={onOpenSheet} />
         </div>
       )}
 
@@ -322,7 +333,7 @@ function DEBracketView({ deMatches, fname }: {
                     .map(match => (
                       <div key={match.id}>
                         <p className="text-[10px] text-gray-400 mb-1">{match.placementStart}-{match.placementEnd}位</p>
-                        <DEMatchCard match={match} fname={fname} />
+                        <DEMatchCard match={match} fname={fname} onOpenSheet={onOpenSheet} />
                       </div>
                     ))}
                 </div>
@@ -422,6 +433,7 @@ export default function ViewerView() {
   const currentEventId = useStore(s => s.currentEventId);
   const tournament = useTournament();
   const [query, setQuery] = useState('');
+  const [sheetTarget, setSheetTarget] = useState<SheetTarget | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>(() => readTabFromHash() ?? 'entry');
   const [showLogin, setShowLogin] = useState(false);
   const [showKeyModal, setShowKeyModal] = useState(false);
@@ -688,6 +700,14 @@ export default function ViewerView() {
 
       <main className="max-w-6xl mx-auto px-4 py-6">
         <ActiveCalls event={event} />
+        {sheetTarget && (
+          <TeamSheet
+            format={tournament.teamMatchFormat ?? 'relay'} bouts={sheetTarget.teamBouts}
+            teamA={tournament.fencers.find(f => f.id === sheetTarget.fencerAId)}
+            teamB={tournament.fencers.find(f => f.id === sheetTarget.fencerBId)}
+            onClose={() => setSheetTarget(null)}
+          />
+        )}
 
         {/* 検索結果パネル */}
         {queryTrimmed && (
@@ -824,7 +844,7 @@ export default function ViewerView() {
                   {tournament.format === '団体' && ' 団体'}
                   {' · '}{tournament.ageCategory}
                   {tournament.ageCategory === 'その他' && tournament.ageCategoryCustom ? `（${tournament.ageCategoryCustom}）` : ''}
-                  {' · '}{tournament.fencers.length}名
+                  {' · '}{tournament.fencers.length}{tournament.format === '団体' ? 'チーム' : '名'}
                 </p>
               </div>
               <p className="text-xs text-gray-400">{tournament.date.replace(/-/g, '/')}</p>
@@ -856,6 +876,9 @@ export default function ViewerView() {
                             <tr key={f.id} className="border-b border-gray-50 hover:bg-gray-50">
                               <td className="px-3 py-2 font-medium text-gray-800">
                                 {f.lastName}{f.firstName}
+                                {tournament.format === '団体' && !!f.members?.length && (
+                                  <span className="block text-xs font-normal text-gray-500">{f.members.join('・')}</span>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-gray-400 text-xs hidden sm:table-cell">
                                 {f.lastNameKana}{f.firstNameKana}
@@ -900,7 +923,7 @@ export default function ViewerView() {
                   </div>
                   <div className="p-3 sm:p-4">
                     <FeuilleDePoule pool={pool} fencers={tournament.fencers} />
-                    <BoutSchedule pool={pool} fencers={tournament.fencers} />
+                    <BoutSchedule pool={pool} fencers={tournament.fencers} onOpenSheet={setSheetTarget} />
                   </div>
                 </div>
               ))
@@ -975,7 +998,7 @@ export default function ViewerView() {
                 <p className="text-xs">プール戦完了後に管理画面で作成されます</p>
               </div>
             ) : (
-              <DEBracketView deMatches={tournament.deMatches} fname={fname} />
+              <DEBracketView deMatches={tournament.deMatches} fname={fname} onOpenSheet={setSheetTarget} />
             )}
           </div>
         )}

@@ -4,15 +4,18 @@ import { calcPoolStats, calcGlobalStats, applyAdvancement, countPoolEntrants, ge
 import { exportPoolCSV, downloadCSV } from '../utils/csv';
 import { printPoolResults } from '../utils/pdf';
 import type { Pool, Bout } from '../types';
+import TeamSheet from './TeamSheet';
 
 type PoolViewTab = 'scores' | 'piste';
 
 function ScoreInput({
   bout,
   onUpdate,
+  onOpenSheet,
 }: {
   bout: Bout;
   onUpdate: (updates: Partial<Bout>) => void;
+  onOpenSheet?: () => void;  // 団体の星取り方式のみ
 }) {
   const [scoreA, setScoreA] = useState(bout.scoreA?.toString() ?? '');
   const [scoreB, setScoreB] = useState(bout.scoreB?.toString() ?? '');
@@ -46,7 +49,7 @@ function ScoreInput({
         </span>
         <button
           className="text-gray-300 hover:text-gray-600 text-xs leading-none ml-0.5"
-          onClick={handleEdit}
+          onClick={onOpenSheet && bout.teamBouts ? onOpenSheet : handleEdit}
           title="編集"
         >✏</button>
       </div>
@@ -71,6 +74,7 @@ function ScoreInput({
         onChange={e => setScoreA(e.target.value)}
         placeholder="-"
         inputMode="numeric"
+        readOnly={!!bout.teamBouts}
       />
       <span className="text-gray-300 text-xs">-</span>
       <input
@@ -79,6 +83,7 @@ function ScoreInput({
         onChange={e => setScoreB(e.target.value)}
         placeholder="-"
         inputMode="numeric"
+        readOnly={!!bout.teamBouts}
       />
       <button
         className={`w-9 h-9 rounded-lg text-sm font-bold border transition-colors touch-manipulation ${
@@ -97,6 +102,9 @@ function ScoreInput({
           title="キャンセル"
         >×</button>
       )}
+      {onOpenSheet && (
+        <button className="text-xs border border-blue-300 text-blue-700 rounded-lg px-1.5 h-9 whitespace-nowrap" onClick={onOpenSheet}>星取</button>
+      )}
     </div>
   );
 }
@@ -105,6 +113,12 @@ function PoolCard({ pool, allFencers }: { pool: Pool; allFencers: import('../typ
   const { updateBout, setFencerWithdrawn } = useStore();
   // undo スタック（最大10件）
   const [undoStack, setUndoStack] = useState<Pool[]>([]);
+  const [sheetBoutId, setSheetBoutId] = useState<string | null>(null);
+  const tournament = useTournament();
+  const isTeam = tournament?.format === '団体';
+  const teamFormat = isTeam ? tournament.teamMatchFormat ?? 'relay' : null;
+  const usesSheet = teamFormat === 'wins' || teamFormat === 'wins9';
+  const sheetBout = pool.bouts.find(bout => bout.id === sheetBoutId);
 
   const handleUpdateBout = (boutId: string, updates: Partial<Bout>) => {
     setUndoStack(prev => [pool, ...prev.slice(0, 9)]);
@@ -117,7 +131,7 @@ function PoolCard({ pool, allFencers }: { pool: Pool; allFencers: import('../typ
     setUndoStack(rest);
     // 前の状態に戻す: pool の全 bouts を復元
     for (const b of prev.bouts) {
-      updateBout(pool.id, b.id, { scoreA: b.scoreA, scoreB: b.scoreB, winner: b.winner });
+      updateBout(pool.id, b.id, { scoreA: b.scoreA, scoreB: b.scoreB, winner: b.winner, teamBouts: b.teamBouts });
     }
   };
 
@@ -142,9 +156,19 @@ function PoolCard({ pool, allFencers }: { pool: Pool; allFencers: import('../typ
               title="直前の入力を取り消す"
             >↩ 取消</button>
           )}
-          <p className="text-blue-200 text-xs">{pool.fencerIds.length}名</p>
+          <p className="text-blue-200 text-xs">{pool.fencerIds.length}{isTeam ? 'チーム' : '名'}</p>
         </div>
       </div>
+
+      {sheetBout && teamFormat && (
+        <TeamSheet
+          key={sheetBout.id} format={teamFormat} bouts={sheetBout.teamBouts}
+          teamA={allFencers.find(f => f.id === sheetBout.fencerAId)}
+          teamB={allFencers.find(f => f.id === sheetBout.fencerBId)}
+          onSave={result => handleUpdateBout(sheetBout.id, result)}
+          onClose={() => setSheetBoutId(null)}
+        />
+      )}
 
       {/* Score grid */}
       <div className="p-4 overflow-x-auto">
@@ -202,7 +226,9 @@ function PoolCard({ pool, allFencers }: { pool: Pool; allFencers: import('../typ
                       return (
                         <td key={opponent.id} className="py-1.5 text-center">
                           <ScoreInput
+                            key={`${bout.scoreA}-${bout.scoreB}`}
                             bout={bout}
+                            onOpenSheet={usesSheet ? () => setSheetBoutId(bout.id) : undefined}
                             onUpdate={updates => handleUpdateBout(bout.id, updates)}
                           />
                         </td>

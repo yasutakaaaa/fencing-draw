@@ -1,8 +1,9 @@
 import { useState, useRef } from 'react';
 import { useStore, useTournament } from '../store/useStore';
 import AttendancePanel from './AttendancePanel';
+import { TEAM_MATCH_FORMATS, parseMembers, parseTeamRows } from '../utils/team';
 import { presentFencers } from '../utils/pooling';
-import type { Fencer, Weapon, Gender, AgeCategory, TournamentFormat, PoolPhaseConfig, DEPhaseConfig, PhaseConfig } from '../types';
+import type { Fencer, Weapon, Gender, AgeCategory, TournamentFormat, PoolPhaseConfig, DEPhaseConfig, PhaseConfig, TeamMatchFormat } from '../types';
 import {
   normalizeClassificationPlacements,
   toggleClassificationPlacement,
@@ -284,34 +285,45 @@ export default function EntryManager() {
 
   const [form, setForm] = useState(emptyFencer());
   const [editId, setEditId] = useState<string | null>(null);
+  const [membersText, setMembersText] = useState('');
   const [seedText, setSeedText] = useState('');
   const [error, setError] = useState('');
   const csvRef = useRef<HTMLInputElement>(null);
 
   if (!tournament) return null;
+  const isTeam = tournament.format === '団体';
+  const teamMatchFormat = tournament.teamMatchFormat ?? 'relay';
+  const unit = isTeam ? 'チーム' : '名';
+  const entrant = isTeam ? 'チーム' : '選手';
 
   const handleSubmit = () => {
-    if (!form.lastName || !form.firstName) { setError('苗字と名前は必須です'); return; }
+    if (!form.lastName.trim() || (!isTeam && !form.firstName.trim())) {
+      setError(isTeam ? 'チーム名は必須です' : '苗字と名前は必須です');
+      return;
+    }
     const seed = parseSeed(seedText);
     if (seed === null) { setError('シードは1以上の整数で入力してください'); return; }
-    if (editId) { updateFencer(editId, { ...form, seed }); setEditId(null); }
-    else addFencer({ ...form, seed });
+    const entry = isTeam ? { ...form, firstName: '', members: parseMembers(membersText), seed } : { ...form, seed };
+    if (editId) { updateFencer(editId, entry); setEditId(null); }
+    else addFencer(entry);
     setForm(emptyFencer());
     setSeedText('');
+    setMembersText('');
     setError('');
   };
 
   const startEdit = (f: Fencer) => {
     setEditId(f.id);
     setSeedText(f.seed?.toString() ?? '');
+    setMembersText((f.members ?? []).join('\n'));
     setForm({
-      lastName: f.lastName, firstName: f.firstName,
+      lastName: isTeam ? `${f.lastName}${f.firstName}` : f.lastName, firstName: isTeam ? '' : f.firstName,
       lastNameKana: f.lastNameKana, firstNameKana: f.firstNameKana,
       club: f.club, grade: f.grade ?? '',
     });
   };
 
-  const cancelEdit = () => { setEditId(null); setForm(emptyFencer()); setSeedText(''); setError(''); };
+  const cancelEdit = () => { setEditId(null); setForm(emptyFencer()); setSeedText(''); setMembersText(''); setError(''); };
 
   const handleCSV = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -321,8 +333,8 @@ export default function EntryManager() {
       const raw = (ev.target?.result as string) ?? '';
       const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       const rows = parseCSV(text);
-      const parsed: Omit<Fencer, 'id'>[] = [];
-      for (const cols of rows) {
+      const parsed: Omit<Fencer, 'id'>[] = isTeam ? parseTeamRows(rows) : [];
+      for (const cols of isTeam ? [] : rows) {
         if (cols.length < 2) continue;
         let offset = 0;
         if (/^(No\.?|番号|#|\d+)$/i.test(cols[0].trim())) offset = 1;
@@ -338,17 +350,20 @@ export default function EntryManager() {
           seed:          parseSeed(cols[offset + 6]) ?? undefined,
         });
       }
-      if (parsed.length === 0) { alert('インポートできる選手データが見つかりませんでした。'); return; }
+      if (parsed.length === 0) { alert('インポートできる${entrant}データが見つかりませんでした。'); return; }
       importFencers(parsed);
-      alert(`${parsed.length}名をインポートしました。`);
+      alert(`${parsed.length}${unit}をインポートしました。`);
     };
     reader.readAsText(file, 'UTF-8');
     e.target.value = '';
   };
 
   const downloadTemplate = () => {
-    const header = ['No.', '苗字', '名前', '苗字かな', '名前かな', '所属', '学年', 'シード'];
-    const samples = [
+    const header = isTeam ? ['No.', 'チーム名', '所属', 'メンバー1', 'メンバー2', 'メンバー3', 'メンバー4', 'シード'] : ['No.', '苗字', '名前', '苗字かな', '名前かな', '所属', '学年', 'シード'];
+    const samples = isTeam ? [
+      ['1', '東京A', '東京大学', '山田太郎', '鈴木一郎', '佐藤次郎', '', '1'],
+      ['2', '大阪B', '大阪大学', '田中三郎', '高橋四郎', '伊藤五郎', '渡辺六郎', ''],
+    ] : [
       ['1', '山田', '太郎', 'やまだ', 'たろう', '東京フェンシングクラブ', '高2', '1'],
       ['2', '鈴木', '花子', 'すずき', 'はなこ', '大阪FC', '', '2'],
       ['3', '佐藤', '次郎', 'さとう', 'じろう', '名古屋クラブ', '', ''],
@@ -357,7 +372,7 @@ export default function EntryManager() {
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = 'fencing_entry_template.csv'; a.click();
+    a.href = url; a.download = isTeam ? 'fencing_team_template.csv' : 'fencing_entry_template.csv'; a.click();
     URL.revokeObjectURL(url);
   };
 
@@ -448,6 +463,20 @@ export default function EntryManager() {
               ))}
             </div>
           </div>
+          {isTeam && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="team-match-format">団体戦の方式</label>
+              <select
+                id="team-match-format"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                value={teamMatchFormat}
+                onChange={e => setTournamentField('teamMatchFormat', e.target.value as TeamMatchFormat)}
+              >
+                {TEAM_MATCH_FORMATS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">{TEAM_MATCH_FORMATS.find(item => item.value === teamMatchFormat)?.detail}</p>
+            </div>
+          )}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">年代カテゴリ</label>
             <select
@@ -484,11 +513,14 @@ export default function EntryManager() {
       {/* ── 選手追加フォーム ─────────────────────── */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
         <h2 className="text-lg font-bold text-gray-800 mb-4">
-          {editId ? '選手編集' : '選手追加'}
+          {entrant}{editId ? '編集' : '追加'}
         </h2>
         {error && <p className="text-red-600 text-sm mb-3">{error}</p>}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          {([
+          {(isTeam ? [
+            { label: 'チーム名*', key: 'lastName', placeholder: '東京A' },
+            { label: '所属',      key: 'club',     placeholder: '○○大学' },
+          ] as const : [
             { label: '苗字*',       key: 'lastName',      placeholder: '山田' },
             { label: '名前*',       key: 'firstName',     placeholder: '太郎' },
             { label: '苗字（かな）', key: 'lastNameKana',  placeholder: 'やまだ' },
@@ -507,6 +539,17 @@ export default function EntryManager() {
               />
             </div>
           ))}
+          {isTeam && (
+            <div className="col-span-2 sm:col-span-3 sm:order-last">
+              <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="team-members">メンバー（番手順に1行1名・任意）</label>
+              <textarea
+                id="team-members" rows={4}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                placeholder={'山田太郎\n鈴木一郎\n佐藤次郎'} value={membersText}
+                onChange={e => setMembersText(e.target.value)}
+              />
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="fencer-seed">シード（任意）</label>
             <input
@@ -547,7 +590,9 @@ export default function EntryManager() {
           </div>
         </div>
         <p className="text-xs text-gray-400 mt-2">
-          CSV: No.,苗字,名前,苗字かな,名前かな,所属,学年,シード（UTF-8・シードは任意）
+          {isTeam
+            ? 'CSV: No.,チーム名,所属,メンバー1,メンバー2,メンバー3,メンバー4,シード（UTF-8・メンバーとシードは任意）'
+            : 'CSV: No.,苗字,名前,苗字かな,名前かな,所属,学年,シード（UTF-8・シードは任意）'}
         </p>
       </div>
 
@@ -557,12 +602,12 @@ export default function EntryManager() {
       <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-gray-800">
-            エントリー選手 <span className="text-blue-600 font-bold">{tournament.fencers.length}</span>名
+            エントリー{entrant} <span className="text-blue-600 font-bold">{tournament.fencers.length}</span>{unit}
           </h2>
         </div>
 
         {tournament.fencers.length === 0 ? (
-          <p className="text-gray-400 text-sm py-8 text-center">選手が登録されていません</p>
+          <p className="text-gray-400 text-sm py-8 text-center">{entrant}が登録されていません</p>
         ) : (
           <div className="overflow-x-auto -mx-1">
             <table className="w-full text-sm">
@@ -584,6 +629,7 @@ export default function EntryManager() {
                     <td className="py-2 px-1 text-gray-600">{f.seed ?? ''}</td>
                     <td className="py-2 px-1 font-medium text-gray-800">
                       {f.lastName}{f.firstName}
+                      {isTeam && !!f.members?.length && <span className="block text-xs font-normal text-gray-500">{f.members.join('・')}</span>}
                       {f.absent && <span className="ml-1 text-xs font-bold text-red-500">欠席</span>}
                     </td>
                     <td className="py-2 px-1 text-gray-500 hidden sm:table-cell">{f.lastNameKana}{f.firstNameKana}</td>
@@ -612,7 +658,7 @@ export default function EntryManager() {
             disabled={!canGenerate || hasPhaseErrors}
             onClick={handleStart}
           >
-            組み合わせを作成（{firstPhaseLabel}・{entrantCount}名）→
+            組み合わせを作成（{firstPhaseLabel}・{entrantCount}{unit}）→
           </button>
           {duplicateSeeds.length > 0 && (
             <p className="text-xs text-amber-700 text-center mt-1">
@@ -620,7 +666,7 @@ export default function EntryManager() {
             </p>
           )}
           {!canGenerate && (
-            <p className="text-xs text-gray-400 text-center mt-1">欠席を除く選手が2名以上必要です</p>
+            <p className="text-xs text-gray-400 text-center mt-1">欠席を除く{entrant}が2{unit}以上必要です</p>
           )}
           {hasPhaseErrors && canGenerate && (
             <p className="text-xs text-red-500 text-center mt-1">フェーズ設定を確認してください</p>

@@ -4,6 +4,7 @@ import { exportDEResultsCSV, downloadCSV } from '../utils/csv';
 import { printDEBracketSheets, printDEResults } from '../utils/pdf';
 import type { DEMatch } from '../types';
 import { useState } from 'react';
+import TeamSheet from './TeamSheet';
 
 function MatchCard({
   match,
@@ -11,12 +12,14 @@ function MatchCard({
   onUpdate,
   onConfirm,
   onRevert,
+  onOpenSheet,
 }: {
   match: DEMatch;
   fencerName: (id: string | null) => string;
   onUpdate: (updates: Partial<DEMatch>) => void;
   onConfirm: () => void;
   onRevert: () => void;
+  onOpenSheet?: () => void;  // 団体の星取り方式のみ
 }) {
   const [scoreA, setScoreA] = useState(match.scoreA?.toString() ?? '');
   const [scoreB, setScoreB] = useState(match.scoreB?.toString() ?? '');
@@ -113,11 +116,15 @@ function MatchCard({
                 placeholder="-"
                 inputMode="numeric"
                 disabled={!fId}
+                readOnly={!!match.teamBouts}
               />
             </div>
           );
         })}
       </div>
+      {bothReady && onOpenSheet && (
+        <button className="mt-2 w-full text-xs border border-blue-300 text-blue-700 rounded py-1" onClick={onOpenSheet}>星取表を入力</button>
+      )}
       {bothReady && (choosingPBlack ? (
         <div className="mt-2 text-xs text-gray-600">
           <p className="mb-1">P黒を受けた側（負け）を選んでください</p>
@@ -147,9 +154,13 @@ export default function BracketView() {
     goToPreviousPhase, startNextPhase, updateDEMatch, confirmDEMatch, revertDEMatch,
   } = useStore();
   const tournament = useTournament();
+  const [sheetMatchId, setSheetMatchId] = useState<string | null>(null);
   if (!tournament) return null;
   const { deMatches, dePhase } = tournament;
   const event = events.find(item => item.id === currentEventId);
+  const teamFormat = tournament.format === '団体' ? tournament.teamMatchFormat ?? 'relay' : 'relay';
+  const sheetMatch = deMatches.find(match => match.id === sheetMatchId);
+  const openSheet = (match: DEMatch) => teamFormat === 'relay' ? undefined : () => setSheetMatchId(match.id);
 
   const globalStats = calcGlobalStats(tournament.pools, tournament.fencers);
   const advancement = tournament.poolPhase?.advancement;
@@ -191,6 +202,19 @@ export default function BracketView() {
 
   return (
     <div className="space-y-4">
+      {sheetMatch && (
+        <TeamSheet
+          key={sheetMatch.id} format={teamFormat} bouts={sheetMatch.teamBouts}
+          teamA={tournament.fencers.find(f => f.id === sheetMatch.fencerAId)}
+          teamB={tournament.fencers.find(f => f.id === sheetMatch.fencerBId)}
+          onSave={result => {
+            updateDEMatch(sheetMatch.id, { ...result, pBlackSide: undefined });
+            if (result.winner) confirmDEMatch(sheetMatch.id);
+          }}
+          onClose={() => setSheetMatchId(null)}
+        />
+      )}
+
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h2 className="text-xl font-bold text-gray-800">トーナメント（DE）</h2>
@@ -246,6 +270,7 @@ export default function BracketView() {
                       onUpdate={updates => updateDEMatch(match.id, updates)}
                       onConfirm={() => confirmDEMatch(match.id)}
                       onRevert={() => revertDEMatch(match.id)}
+                      onOpenSheet={openSheet(match)}
                     />
                   ))}
                 </div>
@@ -265,6 +290,7 @@ export default function BracketView() {
             onUpdate={updates => updateDEMatch(thirdPlaceMatch.id, updates)}
             onConfirm={() => confirmDEMatch(thirdPlaceMatch.id)}
             onRevert={() => revertDEMatch(thirdPlaceMatch.id)}
+            onOpenSheet={openSheet(thirdPlaceMatch)}
           />
         </div>
       )}
@@ -298,6 +324,7 @@ export default function BracketView() {
                             onUpdate={updates => updateDEMatch(match.id, updates)}
                             onConfirm={() => confirmDEMatch(match.id)}
                             onRevert={() => revertDEMatch(match.id)}
+                            onOpenSheet={openSheet(match)}
                           />
                         </div>
                       ))}

@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { useStore, useTournament } from '../store/useStore';
 import { calcGlobalStats, applyAdvancement, countPoolEntrants } from '../utils/ranking';
 import { exportPoolCSV, exportAdvancementCSV, downloadCSV } from '../utils/csv';
@@ -110,9 +111,9 @@ export default function AdvancementView() {
             </thead>
             <tbody>
               {sorted.map((s, idx) => (
-                <>
+                <Fragment key={s.fencerId}>
                   {idx === dividerIdx && dividerIdx > 0 && (
-                    <tr key="divider">
+                    <tr>
                       <td colSpan={9} className="py-0">
                         <div className="border-t-2 border-dashed border-red-300 mx-2 my-1 relative">
                           <span className="absolute -top-2.5 left-4 bg-white px-2 text-xs text-red-400 font-medium">── 通過ライン ──</span>
@@ -121,7 +122,6 @@ export default function AdvancementView() {
                     </tr>
                   )}
                   <tr
-                    key={s.fencerId}
                     className={`border-b border-gray-100 ${
                       s.advanced ? 'bg-blue-50 hover:bg-blue-100' : 'hover:bg-gray-50 opacity-60'
                     }`}
@@ -142,7 +142,7 @@ export default function AdvancementView() {
                         : <span className="bg-gray-200 text-gray-400 text-xs px-2 py-0.5 rounded-full">除外</span>}
                     </td>
                   </tr>
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>

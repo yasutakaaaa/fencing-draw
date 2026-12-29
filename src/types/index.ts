@@ -2,6 +2,7 @@ export type Weapon = 'フルーレ' | 'エペ' | 'サーブル';
 export type Gender = '男子' | '女子' | '混合';
 export type AgeCategory = 'ベテラン' | 'シニア' | 'ジュニア' | 'カデ' | 'その他';
 export type TournamentFormat = '個人' | '団体';
+export type TeamMatchFormat = 'relay' | 'wins' | 'wins9';  // リレー / 星取り5試合 / 星取り9試合
 export type TournamentStatus = '準備中' | '進行中' | '終了';
 export type EventStatus = '未' | '実施中' | '終了';
 export type AdvancementType = 'percent' | 'count';
@@ -49,7 +50,15 @@ export interface Fencer {
   grade?: string;
   seed?: number;        // 大会前シード（1が最上位）
   arrived?: boolean;    // 点呼で到着を確認した
+  members?: string[];   // 団体戦のメンバー（番手順）。チーム名は lastName に入れる
   absent?: boolean;     // 欠席。組み合わせ作成の対象から外す
+}
+
+// 団体戦の星取表の1試合。勝数を Bout / DEMatch の得点として扱う。
+export interface TeamBout {
+  memberA: string;
+  memberB: string;
+  winner: 'A' | 'B' | null;
 }
 
 export interface Bout {
@@ -60,6 +69,7 @@ export interface Bout {
   scoreB: number | null;
   winner: 'A' | 'B' | null;
   pisteNumber?: number;  // 試合場番号
+  teamBouts?: TeamBout[];
 }
 
 export interface Pool {
@@ -94,6 +104,7 @@ export interface DEMatch {
   scoreB: number | null;
   winner: 'A' | 'B' | null;
   isBye: boolean;
+  teamBouts?: TeamBout[];
   pBlackSide?: 'A' | 'B';  // 消極的試合(t.124)でP黒を受けた側。受けた側の負けになる
   isThirdPlace?: boolean;
   classificationLevel?: number;  // 8=5-8位, 16=9-16位
@@ -149,6 +160,7 @@ export interface Tournament {
   ageCategory: AgeCategory;
   ageCategoryCustom?: string;
   format: TournamentFormat;   // 個人 / 団体
+  teamMatchFormat?: TeamMatchFormat;  // 団体のみ。未設定はリレー
   status: TournamentStatus;
   fencers: Fencer[];
 
