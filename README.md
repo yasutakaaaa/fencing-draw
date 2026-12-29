@@ -17,6 +17,10 @@
 - Vercel（ホスティング、GitHub連携デプロイ）
 - Vitest / Playwright
 
+## 同居しているアプリ
+
+[piste-board/](./piste-board/README.md) はピスト利用管理ツールです。依存関係、DB、Vercelプロジェクトは本体と分かれています。コマンドは `piste-board/` の中で実行します。
+
 ## 開発を始める
 
 このリポジトリはGitHubとVercelに接続済みです。ローカル開発に必要な値は `.env.local` に置き、Gitにはコミットしません。

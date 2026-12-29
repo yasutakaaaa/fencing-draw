@@ -24,6 +24,7 @@
 - `src/utils/`: pool assignment, ranking, bracket, CSV, and PDF logic.
 - `supabase/`: ordered SQL migrations and RLS/RPC definitions.
 - `e2e/`: Playwright flows; authenticated cases require local `TEST_EMAIL` and `TEST_PASSWORD`.
+- `piste-board/`: separate Next.js app (piste occupancy board) with its own package, database, and checks; run its commands inside that directory.
 
 ## Verification order
 
