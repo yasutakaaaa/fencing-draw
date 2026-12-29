@@ -14,6 +14,8 @@ import PasswordRecoveryView from './components/PasswordRecoveryView';
 import PrivacyPolicyView from './components/PrivacyPolicyView';
 import ViewerView from './components/ViewerView';
 import Footer from './components/Footer';
+import PendingSavesBanner from './components/PendingSavesBanner';
+import { downloadJSON } from './utils/download';
 import type { AppPhase } from './types';
 
 const STEPS: { phase: AppPhase; label: string }[] = [
@@ -28,6 +30,7 @@ const PHASE_ORDER: AppPhase[] = ['entry', 'pool', 'advancement', 'bracket', 'res
 
 export default function App() {
   const {
+    undoStack, undo, conflictWarning, dismissConflict,
     closeTournament, closeEvent, deleteEvent, logs, exportTournamentJSON, viewMode, setViewMode,
     events, tournaments, user, isLoading, saveStatus, saveErrorDetail, initializeStore, signOut, openTournament,
     openEvent, editorEventIds, myPageOpen, openMyPage, passwordRecoveryOpen, openPasswordRecovery,
@@ -200,14 +203,7 @@ export default function App() {
   const currentPhaseIdx = PHASE_ORDER.indexOf(tournament.appPhase as typeof PHASE_ORDER[number]);
 
   const handleExportJSON = () => {
-    const json = exportTournamentJSON(tournament.id);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${tournament.name || '大会'}_${tournament.date}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadJSON(JSON.parse(exportTournamentJSON(tournament.id)), `${tournament.name || '大会'}_${tournament.date}.json`);
   };
 
   const handleDeleteEvent = async () => {
@@ -217,6 +213,7 @@ export default function App() {
     await deleteEvent(event.id);
   };
 
+  const lastChange = undoStack.findLast(entry => entry.tournament.id === tournament.id);
   const eventDisplayName = event?.name ?? tournament.name;
   const catLabel = categoryLabel(tournament);
 
@@ -310,6 +307,16 @@ export default function App() {
                 </>
               )}
 
+              {lastChange && (
+                <button
+                  className="text-xs px-2 py-1 rounded border border-blue-400 text-blue-200 hover:text-white transition-colors"
+                  onClick={undo}
+                  title={`${lastChange.label}を元に戻す`}
+                >
+                  ↩ 元に戻す<span className="hidden sm:inline">: {lastChange.label}</span>
+                </button>
+              )}
+
               <button
                 className="text-xs font-medium bg-white hover:bg-blue-50 text-blue-700 border border-white px-2.5 py-1 rounded-lg transition-colors"
                 onClick={() => setViewMode('viewer')}
@@ -368,6 +375,16 @@ export default function App() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6">
+        <PendingSavesBanner />
+        {conflictWarning && (
+          <div className="mb-4 bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex items-start gap-3 print:hidden">
+            <p className="flex-1 text-sm text-amber-900">
+              このカテゴリが他の端末でも更新されました。このまま入力を続けると、相手の入力を上書きします。
+              ページを再読み込みすると最新の内容になります。
+            </p>
+            <button className="text-xs border border-amber-400 text-amber-800 px-3 py-1.5 rounded-lg" onClick={dismissConflict}>閉じる</button>
+          </div>
+        )}
         {saveStatus === 'error' && saveErrorDetail && (
           <div className="mb-4 bg-red-50 border border-red-200 rounded-xl px-4 py-3 print:hidden">
             <p className="text-sm font-medium text-red-700">⚠ 保存に失敗しました</p>

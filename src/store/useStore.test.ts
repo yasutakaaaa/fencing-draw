@@ -218,3 +218,84 @@ describe('大会更新の保存タイミング', () => {
     expect(dbMocks.upsert).not.toHaveBeenCalled();
   });
 });
+
+describe('通信できないときの保存', () => {
+  it('失敗した内容を端末に退避し、15秒後に最新の状態を再送する', async () => {
+    dbMocks.upsert.mockResolvedValueOnce({ error: { message: 'TypeError: Failed to fetch' } });
+    const eventId = useStore.getState().currentEventId!;
+    useStore.getState().updateEvent(eventId, { venue: '会場A' }, true);
+    await flushPromises();
+    expect(useStore.getState().saveStatus).toBe('error');
+    expect(localStorageMock.setItem).toHaveBeenCalledWith(
+      'fencing-draw-pending-saves-v1', expect.stringContaining('会場A'));
+
+    useStore.setState(s => ({ events: s.events.map(e => ({ ...e, venue: '会場B' })) }));
+    await vi.advanceTimersByTimeAsync(15000);
+    await flushPromises();
+    expect(dbMocks.upsert).toHaveBeenCalledTimes(2);
+    expect(dbMocks.upsert.mock.calls[1][0].data.venue).toBe('会場B');
+    expect(useStore.getState().saveErrorDetail).toBeNull();
+  });
+
+  it('権限エラーは再送しない', async () => {
+    dbMocks.upsert.mockResolvedValueOnce({ error: { code: '42501', message: 'row-level security' } });
+    useStore.getState().updateEvent(useStore.getState().currentEventId!, { venue: 'x' }, true);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(dbMocks.upsert).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('元に戻す', () => {
+  const fencer = { lastName: '山田', firstName: '', lastNameKana: '', firstNameKana: '', club: '' };
+
+  it('直前の操作を1つずつ戻す', () => {
+    useStore.getState().addFencer(fencer);
+    vi.advanceTimersByTime(1000);
+    useStore.getState().addFencer(fencer);
+    useStore.getState().undo();
+    expect(useStore.getState().tournaments[0].fencers).toHaveLength(1);
+    useStore.getState().undo();
+    expect(useStore.getState().tournaments[0].fencers).toHaveLength(0);
+  });
+
+  it('続けて入力した文字は1回で戻す', () => {
+    useStore.getState().setTournamentField('name', 'あ');
+    vi.advanceTimersByTime(200);
+    useStore.getState().setTournamentField('name', 'あい');
+    useStore.getState().undo();
+    expect(useStore.getState().tournaments[0].name).toBe('変更前');
+  });
+});
+
+describe('大会の複製と復元', () => {
+  it('複製は選手と結果を引き継がず、元の大会を変えない', () => {
+    const { currentEventId, addFencer } = useStore.getState();
+    addFencer({ lastName: '山田', firstName: '', lastNameKana: '', firstNameKana: '', club: '' });
+    const copyId = useStore.getState().duplicateEvent(currentEventId!)!;
+    const { events, tournaments } = useStore.getState();
+    const copy = tournaments.find(t => t.eventId === copyId)!;
+    expect(copy.fencers).toEqual([]);
+    expect(events.find(e => e.id === copyId)!.categoryIds).toEqual([copy.id]);
+    expect(tournaments.find(t => t.eventId === currentEventId)!.fencers).toHaveLength(1);
+  });
+
+  it('バックアップは別の大会として復元する', () => {
+    const { currentEventId, exportEventBackup, restoreEventBackup } = useStore.getState();
+    const newId = restoreEventBackup(JSON.stringify(exportEventBackup(currentEventId!)));
+    expect(newId).not.toBe(currentEventId);
+    expect(useStore.getState().events).toHaveLength(2);
+    expect(new Set(useStore.getState().tournaments.map(t => t.id)).size).toBe(2);
+  });
+});
+
+it('欠席者を除いて組み合わせを作る', () => {
+  const base = { firstName: '', lastNameKana: '', firstNameKana: '', club: '' };
+  useStore.getState().importFencers(['a', 'b', 'c'].map(lastName => ({ ...base, lastName, absent: lastName === 'b' })));
+  useStore.getState().startFirstPhase();
+  const [tournament] = useStore.getState().tournaments;
+  const runtime = tournament.phaseRuntimes[0];
+  const absentId = tournament.fencers.find(f => f.absent)!.id;
+  expect(runtime.inputFencerIds).toHaveLength(2);
+  expect(runtime.type === 'pool' && runtime.pools.flatMap(p => p.fencerIds)).not.toContain(absentId);
+});

@@ -1,5 +1,5 @@
 import { useStore, useTournament } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, countPoolEntrants } from '../utils/ranking';
 import { exportPoolCSV, exportAdvancementCSV, downloadCSV } from '../utils/csv';
 import { printPoolResults, printAdvancement } from '../utils/pdf';
 
@@ -17,7 +17,7 @@ export default function AdvancementView() {
     globalStats,
     advancement.type,
     advancement.value,
-    tournament.fencers.length
+    countPoolEntrants(tournament.pools)
   );
 
   const sorted = [...statsWithAdv].sort((a, b) => {
@@ -56,7 +56,7 @@ export default function AdvancementView() {
         <div>
           <h2 className="text-xl font-bold text-gray-800">通過判定</h2>
           <p className="text-sm text-gray-500">
-            グローバル順位 · 通過 {advancedCount}名 / 全{tournament.fencers.length}名
+            グローバル順位 · 通過 {advancedCount}名 / 全{countPoolEntrants(tournament.pools)}名
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">

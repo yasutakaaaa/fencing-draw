@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useStore, useTournament, categoryLabel } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement, calcPoolStats, getBoutOrder, calcOverallRankings } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, calcPoolStats, countPoolEntrants, getBoutOrder, calcOverallRankings, isPoolComplete } from '../utils/ranking';
 import type { Pool, Fencer, Bout, DEMatch } from '../types';
 import LoginModal from './LoginModal';
 import Footer from './Footer';
+import { ActiveCalls } from './EventCalls';
 import CaptchaWidget from './CaptchaWidget';
 import { isCaptchaConfigured } from '../lib/captcha';
 
@@ -212,7 +213,7 @@ function DEMatchCard({
         </span>
         {hasResult && (
           <span className={`ml-1 shrink-0 font-bold tabular-nums ${match.winner === 'A' ? 'text-blue-800' : 'text-gray-400'}`}>
-            {match.scoreA ?? '-'}
+            {match.pBlackSide === 'A' ? 'P黒' : match.scoreA ?? '-'}
           </span>
         )}
       </div>
@@ -223,7 +224,7 @@ function DEMatchCard({
         </span>
         {hasResult && (
           <span className={`ml-1 shrink-0 font-bold tabular-nums ${match.winner === 'B' ? 'text-blue-800' : 'text-gray-400'}`}>
-            {match.scoreB ?? '-'}
+            {match.pBlackSide === 'B' ? 'P黒' : match.scoreB ?? '-'}
           </span>
         )}
       </div>
@@ -495,13 +496,11 @@ export default function ViewerView() {
 
   // プール統計
   const hasPools = tournament.pools.length > 0;
-  const allPoolsComplete = hasPools && tournament.pools.every(pool =>
-    pool.bouts.every(b => b.winner !== null)
-  );
+  const allPoolsComplete = hasPools && tournament.pools.every(isPoolComplete);
   const globalStats = hasPools ? calcGlobalStats(tournament.pools, tournament.fencers) : [];
   const advancement = tournament.poolPhase?.advancement;
   const statsWithAdv = hasPools && advancement
-    ? applyAdvancement(globalStats, advancement.type, advancement.value, tournament.fencers.length)
+    ? applyAdvancement(globalStats, advancement.type, advancement.value, countPoolEntrants(tournament.pools))
     : globalStats.map(s => ({ ...s, advanced: true }));
 
   const fname = (id: string | null) => {
@@ -688,6 +687,7 @@ export default function ViewerView() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6">
+        <ActiveCalls event={event} />
 
         {/* 検索結果パネル */}
         {queryTrimmed && (

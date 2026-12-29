@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore, useTournament } from '../store/useStore';
-import { calcPoolStats, calcGlobalStats, applyAdvancement, getBoutOrder } from '../utils/ranking';
+import { calcPoolStats, calcGlobalStats, applyAdvancement, countPoolEntrants, getBoutOrder, isPoolComplete } from '../utils/ranking';
 import { exportPoolCSV, downloadCSV } from '../utils/csv';
 import { printPoolResults } from '../utils/pdf';
 import type { Pool, Bout } from '../types';
@@ -307,16 +307,18 @@ function PisteAssignment({ pool, allFencers }: { pool: Pool; allFencers: import(
     <div className="space-y-2">
       {activeBouts.map(({ boutNum, bout, fA, fB }) => {
         if (!bout || !fA || !fB) return null;
+        // 試合順の左右は、保存データのA/Bと逆の場合がある。
+        const winnerId = bout.winner === 'A' ? bout.fencerAId : bout.winner === 'B' ? bout.fencerBId : null;
         return (
           <div key={bout.id} className="flex flex-wrap items-center gap-3 bg-white border border-gray-100 rounded-lg px-3 py-2">
             <span className="text-xs text-gray-400 w-8 shrink-0 font-mono">#{boutNum}</span>
             <div className="flex-1 text-sm text-gray-700">
-              <span className={bout.winner === 'A' ? 'font-bold text-blue-700' : ''}>{fname(fA.id)}</span>
+              <span className={winnerId === fA.id ? 'font-bold text-blue-700' : ''}>{fname(fA.id)}</span>
               <span className="text-gray-400 mx-2">vs</span>
-              <span className={bout.winner === 'B' ? 'font-bold text-blue-700' : ''}>{fname(fB.id)}</span>
+              <span className={winnerId === fB.id ? 'font-bold text-blue-700' : ''}>{fname(fB.id)}</span>
               {bout.winner && (
                 <span className="ml-2 text-xs text-green-600">
-                  ✓ {bout.scoreA}-{bout.scoreB}
+                  ✓ {bout.fencerAId === fA.id ? `${bout.scoreA}-${bout.scoreB}` : `${bout.scoreB}-${bout.scoreA}`}
                 </span>
               )}
             </div>
@@ -346,15 +348,14 @@ function PisteAssignment({ pool, allFencers }: { pool: Pool; allFencers: import(
 }
 
 export default function PoolView() {
-  const { goBackToEntry, setPoolSubPhase, startNextPhase } = useStore();
+  const { goBackToEntry, setPoolSubPhase, startNextPhase, redrawPools, assignPoolPistes } = useStore();
+  const [pisteCount, setPisteCount] = useState('4');
   const tournament = useTournament();
   const [tab, setTab] = useState<PoolViewTab>('scores');
 
   if (!tournament) return null;
 
-  const allComplete = tournament.pools.every(pool =>
-    pool.bouts.every(b => b.winner !== null)
-  );
+  const allComplete = tournament.pools.every(isPoolComplete);
 
   const poolPhase = tournament.poolPhase;
   const advancement = poolPhase?.advancement;
@@ -364,13 +365,25 @@ export default function PoolView() {
 
   const globalStats = calcGlobalStats(tournament.pools, tournament.fencers);
   const statsWithAdv = advancement
-    ? applyAdvancement(globalStats, advancement.type, advancement.value, tournament.fencers.length)
+    ? applyAdvancement(globalStats, advancement.type, advancement.value, countPoolEntrants(tournament.pools))
     : globalStats.map(s => ({ ...s, advanced: true }));
   const advancedCount = statsWithAdv.filter(s => s.advanced).length;
 
   const base = tournament.name || '大会';
   const handleCSV = () => downloadCSV(exportPoolCSV(tournament, statsWithAdv), `${base}_プール結果.csv`);
   const handlePDF = () => printPoolResults(tournament, statsWithAdv);
+  const handleRedraw = () => {
+    const entered = tournament.pools.flatMap(pool => pool.bouts).filter(bout => bout.winner !== null).length;
+    const warning = entered > 0 ? `入力済みの${entered}試合の結果は消えます。` : '';
+    if (confirm(`プール分けを抽選し直しますか？${warning}`)) redrawPools();
+  };
+  const handleAssignPistes = () => {
+    const count = Number(pisteCount);
+    if (!Number.isInteger(count) || count < 1) return;
+    const assigned = tournament.pools.some(pool => pool.bouts.some(bout => bout.pisteNumber !== undefined));
+    if (assigned && !confirm('設定済みのピスト番号を上書きしますか？')) return;
+    assignPoolPistes(count);
+  };
 
   return (
     <div className="space-y-4">
@@ -387,6 +400,12 @@ export default function PoolView() {
             onClick={goBackToEntry}
           >
             ← エントリーに戻る
+          </button>
+          <button
+            className="text-sm text-gray-500 hover:text-gray-700 border border-gray-300 px-3 py-1.5 rounded-lg"
+            onClick={handleRedraw}
+          >
+            プールを再抽選
           </button>
           <div className="flex items-center gap-1 border border-gray-200 rounded-lg overflow-hidden">
             <span className="text-xs text-gray-400 pl-2 pr-1">プール結果</span>
@@ -461,6 +480,15 @@ export default function PoolView() {
           <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 text-sm text-blue-800">
             <strong>ピスト割り振り：</strong>各試合に試合場番号を入力してください。
             棄権選手との試合は非表示です。
+            <form className="flex flex-wrap items-center gap-2 mt-2" onSubmit={e => { e.preventDefault(); handleAssignPistes(); }}>
+              <label htmlFor="piste-count">使用するピスト数</label>
+              <input id="piste-count" type="number" min={1} max={99}
+                className="w-16 text-center border border-blue-300 bg-white rounded px-2 py-1"
+                value={pisteCount} onChange={e => setPisteCount(e.target.value)} />
+              <button className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg">
+                プールごとに一括割り当て
+              </button>
+            </form>
           </div>
           <div className="space-y-6">
             {tournament.pools.map(pool => (

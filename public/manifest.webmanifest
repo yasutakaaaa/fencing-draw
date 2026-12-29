@@ -1,0 +1,22 @@
+{
+  "name": "FencingDraw",
+  "short_name": "FencingDraw",
+  "description": "フェンシング大会の運営と結果速報",
+  "lang": "ja",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1d4ed8",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

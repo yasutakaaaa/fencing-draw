@@ -3,6 +3,7 @@ import { useStore, categoryLabel } from '../store/useStore';
 import type { TournamentEvent, EventStatus, Weapon, Gender, AgeCategory, TournamentFormat } from '../types';
 import LoginModal from './LoginModal';
 import Footer from './Footer';
+import PendingSavesBanner from './PendingSavesBanner';
 
 const PAGE_SIZE = 20;
 
@@ -196,7 +197,7 @@ function EventRow({ event }: { event: TournamentEvent }) {
 type StatusFilter = 'all' | '実施中' | '未' | '終了';
 
 export default function HomeView() {
-  const { events, user, signOut, hasLocalData, migrateFromLocalStorage, saveStatus, saveErrorDetail, openMyPage } = useStore();
+  const { events, user, signOut, hasLocalData, migrateFromLocalStorage, saveStatus, saveErrorDetail, openMyPage, openEvent, restoreEventBackup } = useStore();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [activePage, setActivePage] = useState(0);
@@ -236,6 +237,17 @@ export default function HomeView() {
     list.map(event => (
       <EventRow key={event.id} event={event} />
     ));
+
+  const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      openEvent(restoreEventBackup(await file.text()));
+    } catch (error) {
+      alert(`バックアップを読み込めませんでした。${error instanceof Error ? error.message : ''}`);
+    }
+  };
 
   const handleMigrate = async () => {
     setMigrating(true);
@@ -320,6 +332,7 @@ export default function HomeView() {
       </div>
 
       <main className="max-w-5xl mx-auto px-4 py-6">
+        <PendingSavesBanner />
         {/* 保存エラー詳細バナー */}
         {saveStatus === 'error' && saveErrorDetail && (
           <div className="mb-4 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
@@ -396,6 +409,12 @@ export default function HomeView() {
               </div>
             )}
           </div>
+        )}
+        {isRealUser && (
+          <label className="mt-6 inline-block text-xs text-gray-500 hover:text-gray-700 underline cursor-pointer">
+            バックアップから大会を復元…
+            <input type="file" accept=".json,application/json" className="sr-only" onChange={handleRestore} />
+          </label>
         )}
       </main>
 

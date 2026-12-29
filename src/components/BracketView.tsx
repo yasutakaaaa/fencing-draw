@@ -1,5 +1,5 @@
 import { useStore, useTournament } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, countPoolEntrants } from '../utils/ranking';
 import { exportDEResultsCSV, downloadCSV } from '../utils/csv';
 import { printDEBracketSheets, printDEResults } from '../utils/pdf';
 import type { DEMatch } from '../types';
@@ -20,6 +20,7 @@ function MatchCard({
 }) {
   const [scoreA, setScoreA] = useState(match.scoreA?.toString() ?? '');
   const [scoreB, setScoreB] = useState(match.scoreB?.toString() ?? '');
+  const [choosingPBlack, setChoosingPBlack] = useState(false);
 
   if (match.isBye) {
     const winner = match.winner === 'A' ? match.fencerAId : match.fencerBId;
@@ -44,9 +45,16 @@ function MatchCard({
   // V押下 → スコア保存 + 即座に次ラウンドへ繰り上げ
   const handleWinner = (w: 'A' | 'B') => {
     if (vDisabled[w] || !match.fencerAId || !match.fencerBId) return;
-    onUpdate({ scoreA: saNum, scoreB: sbNum, winner: w });
+    onUpdate({ scoreA: saNum, scoreB: sbNum, winner: w, pBlackSide: undefined });
     // Zustand の set は同期的なので get() で最新状態を読んだ confirmDEMatch が正しく動く
     onConfirm();
+  };
+
+  // P黒を受けた側の負け。スコアは参考として残すため、点数の大小は問わない。
+  const handlePBlack = (side: 'A' | 'B') => {
+    onUpdate({ scoreA: saNum, scoreB: sbNum, winner: side === 'A' ? 'B' : 'A', pBlackSide: side });
+    onConfirm();
+    setChoosingPBlack(false);
   };
 
   // 確定済み表示
@@ -62,6 +70,7 @@ function MatchCard({
           {wScore !== null ? `V${wScore}-${lScore ?? '-'}` : '勝利'}
         </div>
         <div className="text-xs text-gray-400 line-through">{loserName}</div>
+        {match.pBlackSide && <div className="text-xs font-bold text-gray-800">P黒で決着</div>}
         <button
           className="text-xs text-gray-400 hover:text-gray-600 mt-1"
           onClick={onRevert}
@@ -109,6 +118,22 @@ function MatchCard({
           );
         })}
       </div>
+      {bothReady && (choosingPBlack ? (
+        <div className="mt-2 text-xs text-gray-600">
+          <p className="mb-1">P黒を受けた側（負け）を選んでください</p>
+          <div className="flex flex-col gap-1">
+            {(['A', 'B'] as const).map(side => (
+              <button key={side} className="bg-gray-900 text-white rounded px-2 py-1 text-left" onClick={() => handlePBlack(side)}>
+                {fencerName(side === 'A' ? match.fencerAId : match.fencerBId)}
+              </button>
+            ))}
+            <button className="text-gray-500 py-1" onClick={() => setChoosingPBlack(false)}>やめる</button>
+          </div>
+        </div>
+      ) : (
+        <button className="mt-1.5 text-xs text-gray-500 hover:text-gray-800"
+          title="消極的試合（FIE t.124）のP黒で決着" onClick={() => setChoosingPBlack(true)}>P黒で決着…</button>
+      ))}
       {!bothReady && (
         <p className="mt-1.5 text-xs text-gray-300 text-center">前の試合の結果を確定してください</p>
       )}
@@ -129,7 +154,7 @@ export default function BracketView() {
   const globalStats = calcGlobalStats(tournament.pools, tournament.fencers);
   const advancement = tournament.poolPhase?.advancement;
   const statsWithAdv = advancement
-    ? applyAdvancement(globalStats, advancement.type, advancement.value, tournament.fencers.length)
+    ? applyAdvancement(globalStats, advancement.type, advancement.value, countPoolEntrants(tournament.pools))
     : globalStats.map(s => ({ ...s, advanced: true }));
 
   const fencerName = (id: string | null) => {
@@ -137,8 +162,9 @@ export default function BracketView() {
     const f = tournament.fencers.find(f => f.id === id);
     if (!f) return '';
     const stat = statsWithAdv.find(s => s.fencerId === id);
-    const seed = stat?.globalRank ?? '';
-    return `[${seed}] ${f.lastName}${f.firstName}`;
+    // プールを行わない大会では、大会前シードを表示する。
+    const seed = stat?.globalRank ?? f.seed;
+    return `${seed ? `[${seed}] ` : ''}${f.lastName}${f.firstName}`;
   };
 
   const mainMatches = deMatches.filter(m => !m.isThirdPlace && m.classificationLevel === undefined);

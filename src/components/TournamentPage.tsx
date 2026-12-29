@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { useStore, categoryLabel } from '../store/useStore';
 import type { TournamentEvent, EventStatus, Weapon, Gender, AgeCategory, TournamentFormat } from '../types';
 import { arePoolsComplete, printPoolSheets, printDEBracketSheets } from '../utils/pdf';
+import { phaseProgress } from '../utils/progress';
+import { downloadJSON } from '../utils/download';
+import EventCalls, { ActiveCalls } from './EventCalls';
+import EventSchedule from './EventSchedule';
 import Footer from './Footer';
 
 const STATUS_STYLE: Record<string, string> = {
@@ -252,7 +256,7 @@ function EditEventModal({ event, isOwner, onClose }: { event: TournamentEvent; i
 
 // ── メインコンポーネント ───────────────────────────────────────────────
 export default function TournamentPage() {
-  const { events, tournaments, user, closeEvent, openTournament, deleteEvent, removeCategory, editorEventIds, redeemCollabKey } = useStore();
+  const { events, tournaments, user, closeEvent, openTournament, deleteEvent, removeCategory, editorEventIds, redeemCollabKey, duplicateEvent, exportEventBackup, openEvent } = useStore();
   const currentEventId = useStore(s => s.currentEventId);
   const event = events.find(e => e.id === currentEventId);
   const [showAddCategory, setShowAddCategory] = useState(false);
@@ -271,6 +275,19 @@ export default function TournamentPage() {
   const categories = event.categoryIds
     .map(id => tournaments.find(t => t.id === id))
     .filter(Boolean) as (typeof tournaments[0])[];
+
+  const callSuggestions = [...new Set(categories.flatMap(category =>
+    category.fencers.flatMap(fencer => [`${fencer.lastName}${fencer.firstName}`, fencer.club])
+  ).filter(Boolean))];
+
+  const handleDuplicate = () => {
+    if (!confirm(`「${event.name}」を複製しますか？カテゴリ構成とタイムテーブルを引き継ぎ、選手と結果は空になります。`)) return;
+    const newId = duplicateEvent(event.id);
+    if (newId) openEvent(newId);
+  };
+
+  const handleBackup = () =>
+    downloadJSON(exportEventBackup(event.id), `${event.name || '大会'}_${event.date}_バックアップ.json`);
 
   const handleShare = async () => {
     const url = `${window.location.origin}${window.location.pathname}#/t/${event.id}`;
@@ -388,6 +405,7 @@ export default function TournamentPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-6">
+        <ActiveCalls event={event} />
         {/* 大会情報 */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 mb-6">
           <div className="flex items-start justify-between gap-4">
@@ -403,6 +421,9 @@ export default function TournamentPage() {
             </span>
           </div>
         </div>
+
+        <EventSchedule event={event} canEdit={canEdit} />
+        {canEdit && <EventCalls event={event} suggestions={callSuggestions} />}
 
         {/* カテゴリ一覧 */}
         <div className="flex items-center justify-between mb-3">
@@ -433,6 +454,7 @@ export default function TournamentPage() {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {categories.map(cat => {
               const label = cat.name || categoryLabel(cat);
+              const progress = phaseProgress(cat);
               const statusBadge = cat.status === '進行中' ? '実施中' : cat.status;
               return (
                 <div key={cat.id} className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex flex-col gap-2">
@@ -445,6 +467,12 @@ export default function TournamentPage() {
                       {statusBadge}
                     </span>
                   </div>
+                  {progress && progress.total > 0 && (
+                    <div className="text-xs text-gray-500">
+                      <div className="flex justify-between"><span>{progress.label}</span><span>{progress.done} / {progress.total}試合</span></div>
+                      <progress className="w-full h-1.5 accent-green-600" value={progress.done} max={progress.total} />
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 mt-auto pt-1">
                     <button
                       className="flex-1 text-xs font-medium text-blue-600 hover:text-blue-800 border border-blue-200 hover:border-blue-400 px-3 py-1.5 rounded-lg transition-colors"
@@ -465,6 +493,18 @@ export default function TournamentPage() {
                 </div>
               );
             })}
+          </div>
+        )}
+        {canEdit && (
+          <div className="flex flex-wrap gap-2 mt-6">
+            <button className="text-xs border border-gray-300 text-gray-600 hover:bg-white px-3 py-1.5 rounded-lg" onClick={handleBackup}>
+              バックアップを保存
+            </button>
+            {!user?.is_anonymous && (
+              <button className="text-xs border border-gray-300 text-gray-600 hover:bg-white px-3 py-1.5 rounded-lg" onClick={handleDuplicate}>
+                この大会を複製
+              </button>
+            )}
           </div>
         )}
       </main>

@@ -17,6 +17,26 @@ export interface TournamentEvent {
   status: EventStatus;
   pin: string;
   categoryIds: string[];
+  schedule?: ScheduleItem[];  // タイムテーブル
+  calls?: EventCall[];        // 本部からの呼び出し
+}
+
+// ── タイムテーブル ────────────────────────────────────────────────────
+export interface ScheduleItem {
+  id: string;
+  time: string;         // 予定時刻 HH:MM
+  title: string;
+  startedAt?: string;   // 実際に始まった時刻 HH:MM（未開始なら未設定）
+}
+
+// ── 呼び出し ──────────────────────────────────────────────────────────
+export interface EventCall {
+  id: string;
+  target: string;       // 選手名・チーム名・所属など
+  piste?: string;
+  note?: string;
+  createdAt: string;    // ISO 8601
+  done: boolean;
 }
 
 export interface Fencer {
@@ -27,6 +47,9 @@ export interface Fencer {
   firstNameKana: string;
   club: string;
   grade?: string;
+  seed?: number;        // 大会前シード（1が最上位）
+  arrived?: boolean;    // 点呼で到着を確認した
+  absent?: boolean;     // 欠席。組み合わせ作成の対象から外す
 }
 
 export interface Bout {
@@ -71,6 +94,7 @@ export interface DEMatch {
   scoreB: number | null;
   winner: 'A' | 'B' | null;
   isBye: boolean;
+  pBlackSide?: 'A' | 'B';  // 消極的試合(t.124)でP黒を受けた側。受けた側の負けになる
   isThirdPlace?: boolean;
   classificationLevel?: number;  // 8=5-8位, 16=9-16位
   classificationRound?: number;

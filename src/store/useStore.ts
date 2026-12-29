@@ -14,7 +14,12 @@ export function categoryLabel(t: { weapon: Weapon; gender: Gender; ageCategory: 
   return `${age} ${t.gender}${fmt} ${t.weapon}`;
 }
 
-import { assignPools } from '../utils/pooling';
+import { assignPools, drawPools, presentFencers, sortBySeed } from '../utils/pooling';
+import { buildEventBackup, parseEventBackup, type EventBackup } from '../utils/backup';
+import {
+  isNetworkError, readPendingSaves, removePendingSave, storePendingSave,
+  type PendingSave, type TournamentRow,
+} from '../utils/pendingSaves';
 import { calcGlobalStats, applyAdvancement } from '../utils/ranking';
 import {
   buildBracket,
@@ -192,6 +197,35 @@ function computeAdvancedFencerIds(t: Tournament): string[] {
   return withAdv.filter(s => s.advanced).sort((a, b) => a.globalRank - b.globalRank).map(s => s.fencerId);
 }
 
+// ── Supabase 保存形式 ─────────────────────────────────────────────────
+function buildEventRow(event: TournamentEvent, tournaments: Tournament[], ownerId: string): TournamentRow {
+  const categories: Record<string, Tournament> = {};
+  event.categoryIds.forEach(id => {
+    const category = tournaments.find(tournament => tournament.id === id);
+    if (category) categories[id] = category;
+  });
+  return {
+    id: event.id,
+    owner_id: ownerId,
+    name: event.name,
+    date: event.date || null,
+    status: event.status,
+    data: {
+      venue: event.venue, pin: event.pin, categoryIds: event.categoryIds, categories,
+      schedule: event.schedule ?? [], calls: event.calls ?? [],
+    },
+  };
+}
+
+/** jsonbはキーの順序を保たないため、順序を無視して内容を比べる。 */
+function sameContent(a: unknown, b: unknown): boolean {
+  const sortKeys = (_key: string, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => x < y ? -1 : 1))
+      : value;
+  return JSON.stringify(a, sortKeys) === JSON.stringify(b, sortKeys);
+}
+
 // ── Supabase 読み込みパーサー ──────────────────────────────────────────
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function parseSupabaseRows(rows: any[]): { events: TournamentEvent[]; tournaments: Tournament[] } {
@@ -209,6 +243,8 @@ function parseSupabaseRows(rows: any[]): { events: TournamentEvent[]; tournament
       status: (row.status as EventStatus) ?? '未',
       pin: data.pin ?? '',
       categoryIds: data.categoryIds ?? [],
+      schedule: data.schedule ?? [],
+      calls: data.calls ?? [],
     });
     const categories: Record<string, unknown> = data.categories ?? {};
     for (const cat of Object.values(categories)) {
@@ -225,6 +261,16 @@ function parseSupabaseRows(rows: any[]): { events: TournamentEvent[]; tournament
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 export type ViewMode = 'admin' | 'viewer';
 
+/** 「元に戻す」1回分。変更前のカテゴリを丸ごと持つ。 */
+interface UndoEntry {
+  label: string;
+  at: number;
+  tournament: Tournament;
+}
+const UNDO_LIMIT = 30;
+// 1回の操作で続けて起きる更新（入力の連打、勝者確定と繰り上げ）を1件にまとめる間隔
+const UNDO_MERGE_MS = 800;
+
 interface StoreState {
   // ── Auth ──────────────────────────────────────────────────
   user: User | null;
@@ -232,6 +278,13 @@ interface StoreState {
   saveStatus: SaveStatus;
   saveErrorDetail: string | null; // 保存失敗時の詳細（ユーザー向けメッセージ）
   hasLocalData: boolean;
+
+  // ── 未送信データ・操作の取り消し ──────────────────────────
+  pendingSaves: PendingSave[];  // 前回このページを閉じた時点で送れていなかった保存
+  resendPendingSave: (eventId: string, overwrite?: boolean) => Promise<{ ok: boolean; newerOnServer?: boolean; error?: string }>;
+  discardPendingSave: (eventId: string) => void;
+  undoStack: UndoEntry[];
+  undo: () => void;
 
   // ── データ ────────────────────────────────────────────────
   events: TournamentEvent[];
@@ -281,7 +334,10 @@ interface StoreState {
 
   // ── イベント管理 ────────────────────────────────────────────
   createEvent: (data: Omit<TournamentEvent, 'id' | 'categoryIds' | 'ownerId'>) => string;
-  updateEvent: (id: string, updates: Partial<Omit<TournamentEvent, 'id' | 'categoryIds' | 'ownerId'>>) => void;
+  updateEvent: (id: string, updates: Partial<Omit<TournamentEvent, 'id' | 'categoryIds' | 'ownerId'>>, immediate?: boolean) => void;
+  duplicateEvent: (id: string) => string | null;
+  exportEventBackup: (id: string) => EventBackup | null;
+  restoreEventBackup: (json: string) => string;
   deleteEvent: (id: string) => Promise<void>;
   addCategory: (eventId: string, weapon: Weapon, gender: Gender, ageCategory: AgeCategory, ageCategoryCustom?: string, format?: TournamentFormat) => string;
   removeCategory: (categoryId: string) => void;
@@ -311,6 +367,7 @@ interface StoreState {
   // ── 選手管理 ────────────────────────────────────────────────
   addFencer: (fencer: Omit<Fencer, 'id'>) => void;
   updateFencer: (id: string, fencer: Partial<Omit<Fencer, 'id'>>) => void;
+  updateFencers: (ids: string[], fencer: Partial<Omit<Fencer, 'id'>>) => void;
   deleteFencer: (id: string) => void;
   importFencers: (fencers: Omit<Fencer, 'id'>[]) => void;
 
@@ -327,6 +384,8 @@ interface StoreState {
   setAppPhase: (phase: AppPhase) => void;
 
   // ── プール操作 ──────────────────────────────────────────────
+  redrawPools: () => void;
+  assignPoolPistes: (pisteCount: number) => void;
   updateBout: (poolId: string, boutId: string, updates: Partial<Bout>) => void;
   setBoutPiste: (poolId: string, boutId: string, pisteNumber: number | undefined) => void;
   setFencerWithdrawn: (poolId: string, fencerId: string, withdrawn: boolean) => void;
@@ -387,26 +446,17 @@ export const useStore = create<StoreState>()((set, get) => {
     const event = events.find(e => e.id === eventId);
     if (!event) return;
 
-    const categories: Record<string, Tournament> = {};
-    event.categoryIds.forEach(catId => {
-      const t = tournaments.find(t => t.id === catId);
-      if (t) categories[catId] = t;
-    });
-
     set({ saveStatus: 'saving' });
     selfSaving = true;
+    let row = buildEventRow(event, tournaments, event.ownerId ?? user.id);
     try {
       // 既存行は DB の owner_id を保持し、DB に無ければ自分をオーナーとして INSERT する。
       const ownerId = await resolveOwnerId(event.id, event.ownerId, user.id);
-      const { error } = await supabase.from('tournaments').upsert({
-        id: event.id,
-        owner_id: ownerId,
-        name: event.name,
-        date: event.date || null,
-        status: event.status,
-        data: { venue: event.venue, pin: event.pin, categoryIds: event.categoryIds, categories },
-      }, { onConflict: 'id' });
+      row = { ...row, owner_id: ownerId };
+      const { error } = await supabase.from('tournaments').upsert(row, { onConflict: 'id' });
       if (error) throw error;
+      unsentEventIds.delete(event.id);
+      removePendingSave(event.id);
       set({ saveStatus: 'saved', saveErrorDetail: null, lastUpdated: new Date() });
       setTimeout(() => { if (get().saveStatus === 'saved') set({ saveStatus: 'idle' }); }, 2500);
     } catch (err) {
@@ -424,10 +474,59 @@ export const useStore = create<StoreState>()((set, get) => {
       } else if (e?.code === '42501' || /row-level security/i.test(msg)) {
         detail = 'この大会を保存する権限がありません（所有者または編集キー認証済みユーザーのみ保存できます）。';
       }
+      if (isNetworkError(err)) {
+        const stored = storePendingSave({ row, userId: user.id, savedAt: new Date().toISOString() });
+        unsentEventIds.add(event.id);
+        scheduleRetry();
+        detail = stored
+          ? '通信できませんでした。入力内容はこの端末に保存してあり、通信が戻りしだい自動で送信します。'
+          : '通信できませんでした。通信が戻りしだい自動で送信します。それまでこのページを閉じないでください。';
+      }
       set({ saveStatus: 'error', saveErrorDetail: detail });
     } finally {
       setTimeout(() => { selfSaving = false; }, 3000);
     }
+  }
+
+  // ── 送信できなかった保存の再送 ─────────────────────────────
+  const unsentEventIds = new Set<string>();
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function resendUnsent() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    // 退避した時点の内容ではなく、その後の入力も含む最新の状態を送る。
+    for (const eventId of [...unsentEventIds]) await saveEvent(eventId);
+  }
+  function scheduleRetry() {
+    if (!retryTimer) retryTimer = setTimeout(() => { void resendUnsent(); }, 15000);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => { void resendUnsent(); });
+  }
+
+  /** まだサーバーに届いていない変更がある大会か。 */
+  const hasUnsavedChanges = (eventId: string) => saveTimers.has(eventId) || unsentEventIds.has(eventId);
+
+  /** 未保存の大会は手元の内容を優先して、読み込んだ一覧に重ねる。 */
+  function keepUnsaved(loaded: { events: TournamentEvent[]; tournaments: Tournament[] }) {
+    const { events, tournaments } = get();
+    const kept = events.filter(event => hasUnsavedChanges(event.id));
+    if (kept.length === 0) return loaded;
+    const keptIds = new Set(kept.map(event => event.id));
+    const keptCategoryIds = new Set(kept.flatMap(event => event.categoryIds));
+    const replacedCategoryIds = new Set(
+      loaded.events.filter(event => keptIds.has(event.id)).flatMap(event => event.categoryIds)
+    );
+    return {
+      events: [
+        ...kept.filter(event => !loaded.events.some(item => item.id === event.id)),
+        ...loaded.events.map(event => kept.find(item => item.id === event.id) ?? event),
+      ],
+      tournaments: [
+        ...loaded.tournaments.filter(item => !replacedCategoryIds.has(item.id) && !keptCategoryIds.has(item.id)),
+        ...tournaments.filter(item => keptCategoryIds.has(item.id)),
+      ],
+    };
   }
 
   function scheduleSave(eventId: string, delay = 1500) {
@@ -448,10 +547,24 @@ export const useStore = create<StoreState>()((set, get) => {
   }
 
   /** 現在のカテゴリを更新し、同じ保存タイミングで大会全体を永続化する。 */
-  function updateCurrentTournament(updater: (tournament: Tournament) => Tournament, immediate = false) {
-    set(state => ({
-      tournaments: updateCurrent(state.tournaments, state.currentId, updater),
-    }));
+  function updateCurrentTournament(
+    label: string,
+    updater: (tournament: Tournament) => Tournament,
+    immediate = false,
+  ) {
+    set(state => {
+      const before = getCurrent(state.tournaments, state.currentId);
+      if (!before) return state;
+      const last = state.undoStack.at(-1);
+      const now = Date.now();
+      const continues = last?.label === label && last.tournament.id === before.id && now - last.at < UNDO_MERGE_MS;
+      return {
+        tournaments: updateCurrent(state.tournaments, state.currentId, updater),
+        undoStack: continues
+          ? [...state.undoStack.slice(0, -1), { ...last, at: now }]
+          : [...state.undoStack, { label, at: now, tournament: before }].slice(-UNDO_LIMIT),
+      };
+    });
     saveCurrentEvent(immediate);
   }
 
@@ -471,6 +584,8 @@ export const useStore = create<StoreState>()((set, get) => {
     currentEventId: null,
     viewMode: 'viewer',
     logs: [],
+    pendingSaves: [],
+    undoStack: [],
     lastUpdated: null,
     conflictWarning: false,
     editorEventIds: [],
@@ -491,7 +606,7 @@ export const useStore = create<StoreState>()((set, get) => {
           .select('id, owner_id, name, date, status, data')
           .order('created_at', { ascending: false });
         if (error) throw error;
-        const { events, tournaments } = parseSupabaseRows(rows ?? []);
+        const { events, tournaments } = keepUnsaved(parseSupabaseRows(rows ?? []));
 
         let editorEventIds: string[] = [];
         let collabEnabledMap: Record<string, boolean> = {};
@@ -515,6 +630,9 @@ export const useStore = create<StoreState>()((set, get) => {
           hasLocalData: !!localStorage.getItem(LS_KEY),
           editorEventIds,
           collabEnabledMap,
+          pendingSaves: readPendingSaves().filter(save =>
+            save.userId === session?.user.id && !unsentEventIds.has(save.row.id)
+          ),
         });
 
         // ── Supabase Realtime 購読 ──────────────────────────
@@ -541,17 +659,30 @@ export const useStore = create<StoreState>()((set, get) => {
               return;
             }
 
-            // 管理モードで編集中のイベントが更新された → 競合警告
-            if (viewMode === 'admin' && currentId) {
-              const ct = curTournaments.find(t => t.id === currentId);
-              if (ct?.eventId === newRow.id) {
+            const remote = parseSupabaseRows([newRow]);
+
+            // 編集中の大会が他の端末で更新された。編集中のカテゴリだけ手元を残し、
+            // 他のカテゴリや呼び出しは取り込む（次の保存で相手の入力を消さないため）。
+            const current = getCurrent(curTournaments, currentId);
+            if (viewMode === 'admin' && current && current.eventId === newRow.id) {
+              if (hasUnsavedChanges(newRow.id)) {
                 set({ conflictWarning: true });
-                return; // 管理モード中は自動上書きしない
+                return;
               }
+              const remoteCurrent = remote.tournaments.find(item => item.id === current.id);
+              set(s => ({
+                conflictWarning: s.conflictWarning || !remoteCurrent || !sameContent(remoteCurrent, current),
+                events: remoteCurrent ? s.events.map(e => e.id === newRow.id ? remote.events[0] : e) : s.events,
+                tournaments: remoteCurrent ? [
+                  ...s.tournaments.filter(item => item.id === current.id || !affectedEvent.categoryIds.includes(item.id)),
+                  ...remote.tournaments.filter(item => item.id !== current.id),
+                ] : s.tournaments,
+              }));
+              return;
             }
 
             // 閲覧モード: データを更新
-            const { events: updatedEvents, tournaments: updatedTournaments } = parseSupabaseRows([newRow]);
+            const { events: updatedEvents, tournaments: updatedTournaments } = remote;
             set(s => ({
               events: s.events.map(e => e.id === newRow.id ? (updatedEvents[0] ?? e) : e),
               tournaments: s.tournaments.map(t => {
@@ -572,6 +703,39 @@ export const useStore = create<StoreState>()((set, get) => {
     },
 
     dismissConflict: () => set({ conflictWarning: false }),
+
+    // ── 未送信データ ────────────────────────────────────────
+    resendPendingSave: async (eventId, overwrite = false) => {
+      const save = readPendingSaves().find(item => item.row.id === eventId);
+      const { user } = get();
+      if (!save || user?.id !== save.userId) return { ok: false, error: '送信するデータが見つかりません。' };
+      if (!overwrite) {
+        const { data, error } = await supabase.from('tournaments').select('updated_at').eq('id', eventId).maybeSingle();
+        if (error) return { ok: false, error: 'サーバーに接続できませんでした。' };
+        if (data && new Date(data.updated_at) > new Date(save.savedAt)) return { ok: false, newerOnServer: true };
+      }
+      const { error } = await supabase.from('tournaments').upsert(save.row, { onConflict: 'id' });
+      if (error) return { ok: false, error: '送信できませんでした。通信状態を確認してください。' };
+      removePendingSave(eventId);
+      await get().initializeStore();
+      return { ok: true };
+    },
+
+    discardPendingSave: (eventId) => {
+      removePendingSave(eventId);
+      set(s => ({ pendingSaves: s.pendingSaves.filter(save => save.row.id !== eventId) }));
+    },
+
+    undo: () => {
+      const { undoStack, currentId } = get();
+      const entry = undoStack.findLast(item => item.tournament.id === currentId);
+      if (!entry) return;
+      set(s => ({
+        undoStack: s.undoStack.filter(item => item !== entry),
+        tournaments: updateCurrent(s.tournaments, s.currentId, () => entry.tournament),
+      }));
+      saveCurrentEvent(true);
+    },
 
     signIn: async (email, password, captchaToken) => {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password, options: { captchaToken } });
@@ -753,16 +917,9 @@ export const useStore = create<StoreState>()((set, get) => {
         }
 
         for (const event of oldEvents) {
-          const categories: Record<string, Tournament> = {};
-          event.categoryIds.forEach(id => {
-            const t = oldTournaments.find(t => t.id === id);
-            if (t) categories[id] = t;
-          });
-          await supabase.from('tournaments').upsert({
-            id: event.id, owner_id: user.id,
-            name: event.name, date: event.date || null, status: event.status,
-            data: { venue: event.venue, pin: event.pin, categoryIds: event.categoryIds, categories },
-          }, { onConflict: 'id' });
+          await supabase.from('tournaments').upsert(
+            buildEventRow(event, oldTournaments, user.id), { onConflict: 'id' },
+          );
         }
 
         localStorage.removeItem(LS_KEY);
@@ -783,9 +940,61 @@ export const useStore = create<StoreState>()((set, get) => {
       return id;
     },
 
-    updateEvent: (id, updates) => {
+    updateEvent: (id, updates, immediate = false) => {
       set(s => ({ events: s.events.map(e => e.id === id ? { ...e, ...updates } : e) }));
-      scheduleSave(id, 500);
+      if (immediate) saveEvent(id);
+      else scheduleSave(id, 500);
+    },
+
+    duplicateEvent: (id) => {
+      const { events, tournaments, user } = get();
+      const source = events.find(event => event.id === id);
+      if (!source || !user) return null;
+      const newId = generateId();
+      const categories = tournaments
+        .filter(tournament => source.categoryIds.includes(tournament.id))
+        .sort((a, b) => source.categoryIds.indexOf(a.id) - source.categoryIds.indexOf(b.id))
+        .map((tournament): Tournament => ({
+          ...tournament,
+          id: generateId(), eventId: newId, status: '準備中',
+          phases: tournament.phases.map(phase => ({ ...phase, id: generateId() })),
+          fencers: [], phaseRuntimes: [], activePhaseIdx: -1,
+        }));
+      const event: TournamentEvent = {
+        ...source, id: newId, ownerId: user.id, name: `${source.name}（コピー）`, status: '未', pin: '',
+        categoryIds: categories.map(category => category.id),
+        schedule: source.schedule?.map(item => ({ id: generateId(), time: item.time, title: item.title })),
+        calls: [],
+      };
+      set(s => ({ events: [event, ...s.events], tournaments: [...s.tournaments, ...categories] }));
+      saveEvent(newId);
+      return newId;
+    },
+
+    exportEventBackup: (id) => {
+      const { events, tournaments } = get();
+      const event = events.find(item => item.id === id);
+      return event ? buildEventBackup(event, tournaments) : null;
+    },
+
+    // 既存の大会を上書きしないよう、必ず新しいIDで取り込む。
+    restoreEventBackup: (json) => {
+      const { user } = get();
+      if (!user) throw new Error('ログインしてください。');
+      const backup = parseEventBackup(json);
+      const newId = generateId();
+      const categories = backup.categories.map(category => ({
+        ...migrateTournament(category), id: generateId(), eventId: newId,
+      }));
+      const event: TournamentEvent = {
+        id: newId, ownerId: user.id, pin: '', calls: [],
+        name: backup.event.name, date: backup.event.date ?? '', venue: backup.event.venue ?? '',
+        status: backup.event.status ?? '未', schedule: backup.event.schedule ?? [],
+        categoryIds: categories.map(category => category.id),
+      };
+      set(s => ({ events: [event, ...s.events], tournaments: [...s.tournaments, ...categories] }));
+      saveEvent(newId);
+      return newId;
     },
 
     deleteEvent: async (id) => {
@@ -881,13 +1090,13 @@ export const useStore = create<StoreState>()((set, get) => {
 
     // ── 大会設定 ────────────────────────────────────────────
     setTournamentField: (field, value) =>
-      updateCurrentTournament(tournament => ({ ...tournament, [field]: value })),
+      updateCurrentTournament('大会設定', tournament => ({ ...tournament, [field]: value })),
 
     setPhases: phases =>
-      updateCurrentTournament(tournament => ({ ...tournament, phases })),
+      updateCurrentTournament('試合形式の変更', tournament => ({ ...tournament, phases })),
 
     updatePhaseConfig: (phaseId, updates) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('試合形式の変更', tournament => ({
         ...tournament,
         phases: tournament.phases.map(phase =>
           phase.id === phaseId ? { ...phase, ...updates } as PhaseConfig : phase
@@ -895,7 +1104,7 @@ export const useStore = create<StoreState>()((set, get) => {
       })),
 
     setPoolPhaseField: (key, value) =>
-      updateCurrentTournament(tournament => {
+      updateCurrentTournament('試合形式の変更', tournament => {
         const poolPhase = tournament.phases.find(phase => phase.type === 'pool') as PoolPhaseConfig | undefined;
         if (!poolPhase) return tournament;
         return {
@@ -907,7 +1116,7 @@ export const useStore = create<StoreState>()((set, get) => {
       }),
 
     setDEPhaseField: (key, value) =>
-      updateCurrentTournament(tournament => {
+      updateCurrentTournament('試合形式の変更', tournament => {
         const dePhase = tournament.phases.find(phase => phase.type === 'de') as DEPhaseConfig | undefined;
         if (!dePhase) return tournament;
         return {
@@ -920,41 +1129,51 @@ export const useStore = create<StoreState>()((set, get) => {
 
     // ── 選手管理 ────────────────────────────────────────────
     addFencer: fencer =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('選手の追加', tournament => ({
         ...tournament,
         fencers: [...tournament.fencers, { ...fencer, id: generateId() }],
       }), true),
 
     updateFencer: (id, updates) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('選手情報の変更', tournament => ({
         ...tournament,
         fencers: tournament.fencers.map(fencer => fencer.id === id ? { ...fencer, ...updates } : fencer),
       })),
 
+    updateFencers: (ids, updates) =>
+      updateCurrentTournament('選手情報の変更', tournament => ({
+        ...tournament,
+        fencers: tournament.fencers.map(fencer => ids.includes(fencer.id) ? { ...fencer, ...updates } : fencer),
+      })),
+
     deleteFencer: id =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('選手の削除', tournament => ({
         ...tournament,
         fencers: tournament.fencers.filter(fencer => fencer.id !== id),
       }), true),
 
     importFencers: fencers =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('CSVインポート', tournament => ({
         ...tournament,
         fencers: [...tournament.fencers, ...fencers.map(fencer => ({ ...fencer, id: generateId() }))],
       })),
 
     // ── フェーズ遷移 ────────────────────────────────────────
     startFirstPhase: () =>
-      updateCurrentTournament(tournament => {
+      updateCurrentTournament('組み合わせの作成', tournament => {
           const firstConfig = tournament.phases[0];
           if (!firstConfig) return tournament;
           let newRuntime: PhaseRuntime;
-          const inputFencerIds = tournament.fencers.map(fencer => fencer.id);
+          const entrants = presentFencers(tournament.fencers);
+          const seeded = entrants.some(fencer => fencer.seed !== undefined);
+          const inputFencerIds = entrants.map(fencer => fencer.id);
           if (firstConfig.type === 'pool') {
-            const pools = assignPools(tournament.fencers, firstConfig.maxPoolSize);
+            const pools = seeded
+              ? drawPools(entrants, firstConfig.maxPoolSize)
+              : assignPools(entrants, firstConfig.maxPoolSize);
             newRuntime = { phaseId: firstConfig.id, type: 'pool', pools, subPhase: 'running', inputFencerIds };
           } else {
-            const fakeStats: FencerStats[] = tournament.fencers.map((fencer, index) => ({
+            const fakeStats: FencerStats[] = sortBySeed(entrants).map((fencer, index) => ({
               fencerId: fencer.id, victories: 0, matches: 0, vm: 0,
               touchesScored: 0, touchesReceived: 0, indicator: 0,
               poolRank: index + 1, globalRank: index + 1, advanced: true,
@@ -973,7 +1192,7 @@ export const useStore = create<StoreState>()((set, get) => {
       }, true),
 
     setPoolSubPhase: sub =>
-      updateCurrentTournament(tournament => {
+      updateCurrentTournament('画面の移動', tournament => {
         const config = getActiveConfig(tournament);
         if (!config || config.type !== 'pool') return tournament;
         return {
@@ -985,7 +1204,7 @@ export const useStore = create<StoreState>()((set, get) => {
       }, true),
 
     startNextPhase: () =>
-      updateCurrentTournament(tournament => {
+      updateCurrentTournament('次のフェーズへ進む', tournament => {
           const nextIdx = tournament.activePhaseIdx + 1;
           if (nextIdx >= tournament.phases.length) {
             return { ...tournament, activePhaseIdx: tournament.phases.length, status: '終了' };
@@ -1015,10 +1234,10 @@ export const useStore = create<StoreState>()((set, get) => {
       }, true),
 
     goBackToEntry: () =>
-      updateCurrentTournament(tournament => ({ ...tournament, activePhaseIdx: -1 }), true),
+      updateCurrentTournament('画面の移動', tournament => ({ ...tournament, activePhaseIdx: -1 }), true),
 
     goToPreviousPhase: () =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('画面の移動', tournament => ({
         ...tournament,
         activePhaseIdx: Math.max(-1, tournament.activePhaseIdx - 1),
       }), true),
@@ -1034,7 +1253,7 @@ export const useStore = create<StoreState>()((set, get) => {
 
     // ── プールスコア ────────────────────────────────────────
     updateBout: (poolId, boutId, updates) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('プールの得点', tournament => ({
           ...tournament,
           phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
             runtime.type !== 'pool' ? runtime : {
@@ -1049,8 +1268,44 @@ export const useStore = create<StoreState>()((set, get) => {
           ),
       })),
 
+    // 得点を消して組み直す。確認は呼び出し側で行う。
+    redrawPools: () =>
+      updateCurrentTournament('プールの再抽選', tournament => {
+        const config = getActiveConfig(tournament);
+        const runtime = getActiveRuntime(tournament);
+        if (config?.type !== 'pool' || runtime?.type !== 'pool') return tournament;
+        // 大会前シードを使うのは最初のフェーズだけ。以降は前フェーズの通過者を抽選する。
+        const isFirstPhase = tournament.activePhaseIdx === 0;
+        const entrants = tournament.fencers
+          .filter(fencer => runtime.inputFencerIds.includes(fencer.id))
+          .map(fencer => isFirstPhase ? fencer : { ...fencer, seed: undefined });
+        const pools = drawPools(entrants, config.maxPoolSize);
+        return {
+          ...tournament,
+          phaseRuntimes: tournament.phaseRuntimes.map(item =>
+            item.phaseId === runtime.phaseId ? { ...runtime, pools } : item
+          ),
+        };
+      }, true),
+
+    assignPoolPistes: (pisteCount) =>
+      updateCurrentTournament('ピストの一括割り当て', tournament => {
+        const runtime = getActiveRuntime(tournament);
+        if (runtime?.type !== 'pool' || pisteCount < 1) return tournament;
+        return {
+          ...tournament,
+          phaseRuntimes: tournament.phaseRuntimes.map(item => item.phaseId !== runtime.phaseId ? item : {
+            ...runtime,
+            pools: runtime.pools.map(pool => ({
+              ...pool,
+              bouts: pool.bouts.map(bout => ({ ...bout, pisteNumber: (pool.index % pisteCount) + 1 })),
+            })),
+          }),
+        };
+      }, true),
+
     setBoutPiste: (poolId, boutId, pisteNumber) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('ピストの変更', tournament => ({
           ...tournament,
           phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
             runtime.type !== 'pool' ? runtime : {
@@ -1066,7 +1321,7 @@ export const useStore = create<StoreState>()((set, get) => {
       }), true),
 
     setFencerWithdrawn: (poolId, fencerId, withdrawn) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('棄権の変更', tournament => ({
           ...tournament,
           phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
             runtime.type !== 'pool' ? runtime : {
@@ -1085,7 +1340,7 @@ export const useStore = create<StoreState>()((set, get) => {
 
     // ── DEブラケット ────────────────────────────────────────
     updateDEMatch: (matchId, updates) =>
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('トーナメントの結果', tournament => ({
           ...tournament,
           phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
             runtime.type !== 'de' ? runtime : {
@@ -1102,7 +1357,7 @@ export const useStore = create<StoreState>()((set, get) => {
       const deRuntime = getActiveRuntime(t) as DEPhaseRuntime | null;
       if (!deRuntime || deRuntime.type !== 'de') return;
       const updated = advanceWinner(deRuntime.deMatches, matchId);
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('トーナメントの結果', tournament => ({
         ...tournament,
         phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
           runtime.phaseId === deRuntime.phaseId ? { ...runtime, deMatches: updated } : runtime
@@ -1117,7 +1372,7 @@ export const useStore = create<StoreState>()((set, get) => {
       const deRuntime = getActiveRuntime(t) as DEPhaseRuntime | null;
       if (!deRuntime || deRuntime.type !== 'de') return;
       const updated = revertDEMatchUtil(deRuntime.deMatches, matchId);
-      updateCurrentTournament(tournament => ({
+      updateCurrentTournament('結果の取り消し', tournament => ({
         ...tournament,
         phaseRuntimes: tournament.phaseRuntimes.map(runtime =>
           runtime.phaseId === deRuntime.phaseId ? { ...runtime, deMatches: updated } : runtime

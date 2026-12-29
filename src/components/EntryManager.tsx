@@ -1,5 +1,7 @@
 import { useState, useRef } from 'react';
 import { useStore, useTournament } from '../store/useStore';
+import AttendancePanel from './AttendancePanel';
+import { presentFencers } from '../utils/pooling';
 import type { Fencer, Weapon, Gender, AgeCategory, TournamentFormat, PoolPhaseConfig, DEPhaseConfig, PhaseConfig } from '../types';
 import {
   normalizeClassificationPlacements,
@@ -42,6 +44,13 @@ const CLASSIFICATION_OPTIONS: Array<{ level: ClassificationLevel; label: string;
   { level: 8, label: '5-8位まで', detail: '3位決定戦に加えて5-8位を決定' },
   { level: 16, label: '9-16位まで', detail: '上位の順位決定戦もすべて実施' },
 ];
+
+/** 空欄は undefined、1以上の整数でなければ null。 */
+function parseSeed(value: string | undefined): number | undefined | null {
+  const text = value?.trim();
+  if (!text) return undefined;
+  return /^[1-9]\d*$/.test(text) ? Number(text) : null;
+}
 
 function generateId() { return Math.random().toString(36).slice(2, 10); }
 
@@ -275,6 +284,7 @@ export default function EntryManager() {
 
   const [form, setForm] = useState(emptyFencer());
   const [editId, setEditId] = useState<string | null>(null);
+  const [seedText, setSeedText] = useState('');
   const [error, setError] = useState('');
   const csvRef = useRef<HTMLInputElement>(null);
 
@@ -282,14 +292,18 @@ export default function EntryManager() {
 
   const handleSubmit = () => {
     if (!form.lastName || !form.firstName) { setError('苗字と名前は必須です'); return; }
-    if (editId) { updateFencer(editId, form); setEditId(null); }
-    else addFencer(form);
+    const seed = parseSeed(seedText);
+    if (seed === null) { setError('シードは1以上の整数で入力してください'); return; }
+    if (editId) { updateFencer(editId, { ...form, seed }); setEditId(null); }
+    else addFencer({ ...form, seed });
     setForm(emptyFencer());
+    setSeedText('');
     setError('');
   };
 
   const startEdit = (f: Fencer) => {
     setEditId(f.id);
+    setSeedText(f.seed?.toString() ?? '');
     setForm({
       lastName: f.lastName, firstName: f.firstName,
       lastNameKana: f.lastNameKana, firstNameKana: f.firstNameKana,
@@ -297,7 +311,7 @@ export default function EntryManager() {
     });
   };
 
-  const cancelEdit = () => { setEditId(null); setForm(emptyFencer()); setError(''); };
+  const cancelEdit = () => { setEditId(null); setForm(emptyFencer()); setSeedText(''); setError(''); };
 
   const handleCSV = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -321,6 +335,7 @@ export default function EntryManager() {
           firstNameKana: cols[offset + 3]?.trim() ?? '',
           club:          cols[offset + 4]?.trim() ?? '',
           grade:         cols[offset + 5]?.trim() ?? '',
+          seed:          parseSeed(cols[offset + 6]) ?? undefined,
         });
       }
       if (parsed.length === 0) { alert('インポートできる選手データが見つかりませんでした。'); return; }
@@ -332,11 +347,11 @@ export default function EntryManager() {
   };
 
   const downloadTemplate = () => {
-    const header = ['No.', '苗字', '名前', '苗字かな', '名前かな', '所属', '学年'];
+    const header = ['No.', '苗字', '名前', '苗字かな', '名前かな', '所属', '学年', 'シード'];
     const samples = [
-      ['1', '山田', '太郎', 'やまだ', 'たろう', '東京フェンシングクラブ', '高2'],
-      ['2', '鈴木', '花子', 'すずき', 'はなこ', '大阪FC', ''],
-      ['3', '佐藤', '次郎', 'さとう', 'じろう', '名古屋クラブ', ''],
+      ['1', '山田', '太郎', 'やまだ', 'たろう', '東京フェンシングクラブ', '高2', '1'],
+      ['2', '鈴木', '花子', 'すずき', 'はなこ', '大阪FC', '', '2'],
+      ['3', '佐藤', '次郎', 'さとう', 'じろう', '名古屋クラブ', '', ''],
     ];
     const csv = [header, ...samples].map(r => r.map(c => `"${c}"`).join(',')).join('\r\n');
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
@@ -346,7 +361,18 @@ export default function EntryManager() {
     URL.revokeObjectURL(url);
   };
 
-  const canGenerate = tournament.fencers.length >= 2;
+  const entrantCount = presentFencers(tournament.fencers).length;
+  const canGenerate = entrantCount >= 2;
+  const seeds = tournament.fencers.flatMap(f => f.seed === undefined ? [] : [f.seed]);
+  const duplicateSeeds = [...new Set(seeds.filter((seed, index) => seeds.indexOf(seed) !== index))].sort((a, b) => a - b);
+
+  // 作成済みの組み合わせがあるときは、結果が消える前に確認する。
+  const handleStart = () => {
+    const firstPhaseId = tournament.phases[0]?.id;
+    const exists = tournament.phaseRuntimes.some(runtime => runtime.phaseId === firstPhaseId);
+    if (exists && !confirm('組み合わせを作り直しますか？このフェーズに入力済みの結果は消えます。')) return;
+    startFirstPhase();
+  };
 
   // フェーズ設定のバリデーション
   const phaseErrors = tournament.phases.map((p, i) => {
@@ -474,13 +500,23 @@ export default function EntryManager() {
               <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
               <input
                 className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                value={form[key as keyof typeof form] ?? ''}
+                value={form[key] ?? ''}
                 onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}
                 placeholder={placeholder}
                 onKeyDown={e => { if (e.key === 'Enter') handleSubmit(); }}
               />
             </div>
           ))}
+          <div>
+            <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="fencer-seed">シード（任意）</label>
+            <input
+              id="fencer-seed"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              inputMode="numeric" placeholder="1" value={seedText}
+              onChange={e => setSeedText(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') handleSubmit(); }}
+            />
+          </div>
         </div>
         <div className="mt-3 flex gap-2 flex-wrap">
           <button
@@ -511,9 +547,11 @@ export default function EntryManager() {
           </div>
         </div>
         <p className="text-xs text-gray-400 mt-2">
-          CSV: No.,苗字,名前,苗字かな,名前かな,所属,学年（UTF-8）
+          CSV: No.,苗字,名前,苗字かな,名前かな,所属,学年,シード（UTF-8・シードは任意）
         </p>
       </div>
+
+      {tournament.fencers.length > 0 && <AttendancePanel fencers={tournament.fencers} />}
 
       {/* ── 選手一覧 ──────────────────────────────── */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
@@ -531,6 +569,7 @@ export default function EntryManager() {
               <thead>
                 <tr className="border-b border-gray-200 text-left text-gray-600">
                   <th className="pb-2 px-1 font-medium w-8">#</th>
+                  <th className="pb-2 px-1 font-medium">シード</th>
                   <th className="pb-2 px-1 font-medium">氏名</th>
                   <th className="pb-2 px-1 font-medium hidden sm:table-cell">ふりがな</th>
                   <th className="pb-2 px-1 font-medium">所属</th>
@@ -542,7 +581,11 @@ export default function EntryManager() {
                 {tournament.fencers.map((f, i) => (
                   <tr key={f.id} className={`border-b border-gray-100 ${editId === f.id ? 'bg-blue-50' : 'hover:bg-gray-50'}`}>
                     <td className="py-2 px-1 text-gray-400">{i + 1}</td>
-                    <td className="py-2 px-1 font-medium text-gray-800">{f.lastName}{f.firstName}</td>
+                    <td className="py-2 px-1 text-gray-600">{f.seed ?? ''}</td>
+                    <td className="py-2 px-1 font-medium text-gray-800">
+                      {f.lastName}{f.firstName}
+                      {f.absent && <span className="ml-1 text-xs font-bold text-red-500">欠席</span>}
+                    </td>
                     <td className="py-2 px-1 text-gray-500 hidden sm:table-cell">{f.lastNameKana}{f.firstNameKana}</td>
                     <td className="py-2 px-1 text-gray-600">{f.club}</td>
                     <td className="py-2 px-1 text-gray-400 text-xs hidden sm:table-cell">{f.grade}</td>
@@ -567,12 +610,17 @@ export default function EntryManager() {
                 : 'bg-gray-200 text-gray-400 cursor-not-allowed'
             }`}
             disabled={!canGenerate || hasPhaseErrors}
-            onClick={startFirstPhase}
+            onClick={handleStart}
           >
-            組み合わせを作成（{firstPhaseLabel}）→
+            組み合わせを作成（{firstPhaseLabel}・{entrantCount}名）→
           </button>
+          {duplicateSeeds.length > 0 && (
+            <p className="text-xs text-amber-700 text-center mt-1">
+              シード{duplicateSeeds.join('・')}が重複しています。同じ番号は登録順に扱います。
+            </p>
+          )}
           {!canGenerate && (
-            <p className="text-xs text-gray-400 text-center mt-1">選手を2名以上登録してください</p>
+            <p className="text-xs text-gray-400 text-center mt-1">欠席を除く選手が2名以上必要です</p>
           )}
           {hasPhaseErrors && canGenerate && (
             <p className="text-xs text-red-500 text-center mt-1">フェーズ設定を確認してください</p>

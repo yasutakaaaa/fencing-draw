@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStore, useTournament } from '../store/useStore';
-import { calcGlobalStats, applyAdvancement, calcOverallRankings } from '../utils/ranking';
+import { calcGlobalStats, applyAdvancement, calcOverallRankings, countPoolEntrants } from '../utils/ranking';
 import { downloadAllCSV, exportFinalCSV, downloadCSV } from '../utils/csv';
 import { printFinalResults } from '../utils/pdf';
 
@@ -14,7 +14,7 @@ export default function ResultsView() {
   const globalStats = calcGlobalStats(tournament.pools, tournament.fencers);
   const advancement = tournament.poolPhase?.advancement;
   const statsWithAdv = advancement
-    ? applyAdvancement(globalStats, advancement.type, advancement.value, tournament.fencers.length)
+    ? applyAdvancement(globalStats, advancement.type, advancement.value, countPoolEntrants(tournament.pools))
     : globalStats.map(s => ({ ...s, advanced: true }));
 
   const finalResults = calcOverallRankings(

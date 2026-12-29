@@ -82,7 +82,7 @@ export function exportAdvancementCSV(tournament: TournamentView, stats: FencerSt
 // ── 3. トーナメントスコア結果 ─────────────────────────────────
 export function exportDEResultsCSV(tournament: TournamentView): string {
   const lines: string[] = [];
-  lines.push(row('ラウンド', '対戦位置', '選手A', 'スコアA', 'スコアB', '選手B', '勝者', 'BYE', '3位決定戦'));
+  lines.push(row('ラウンド', '対戦位置', '選手A', 'スコアA', 'スコアB', '選手B', '勝者', 'BYE', '3位決定戦', '備考'));
 
   const matches = tournament.deMatches;
   const maxRound = matches
@@ -118,6 +118,7 @@ export function exportDEResultsCSV(tournament: TournamentView): string {
       winnerName,
       m.isBye ? '○' : '',
       m.isThirdPlace ? '○' : '',
+      m.pBlackSide ? `P黒: ${fencerName(tournament, m.pBlackSide === 'A' ? m.fencerAId : m.fencerBId)}` : '',
     ));
   }
   return lines.join('\r\n');

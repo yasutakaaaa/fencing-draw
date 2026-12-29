@@ -86,6 +86,70 @@ export function assignPools(fencers: Fencer[], maxPoolSize: number): Pool[] {
   return pools;
 }
 
+/** 欠席者を除いた、組み合わせ対象の選手。 */
+export function presentFencers(fencers: Fencer[]): Fencer[] {
+  return fencers.filter(fencer => !fencer.absent);
+}
+
+/** シード順（1が最上位）。シードなしは登録順のまま後ろに並べる。 */
+export function sortBySeed(fencers: Fencer[]): Fencer[] {
+  return [...fencers].sort((a, b) => (a.seed ?? Infinity) === (b.seed ?? Infinity)
+    ? 0
+    : (a.seed ?? Infinity) - (b.seed ?? Infinity));
+}
+
+function shuffle<T>(items: T[], random: () => number): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+/**
+ * シード選手を蛇行順で各プールへ分け、残りを同所属が重ならないように抽選する。
+ * シードの配置は毎回同じで、シードなしの選手だけが抽選のたびに変わる。
+ */
+export function drawPools(fencers: Fencer[], maxPoolSize: number, random: () => number = Math.random): Pool[] {
+  if (fencers.length === 0) return [];
+  const numPools = Math.ceil(fencers.length / maxPoolSize);
+  const base = Math.floor(fencers.length / numPools);
+  const extra = fencers.length % numPools;
+  const members: Fencer[][] = Array.from({ length: numPools }, () => []);
+  const hasRoom = (index: number) => members[index].length < base + (index < extra ? 1 : 0);
+
+  sortBySeed(fencers.filter(fencer => fencer.seed !== undefined)).forEach((fencer, order) => {
+    const lap = Math.floor(order / numPools);
+    const step = order % numPools;
+    const preferred = lap % 2 === 0 ? step : numPools - 1 - step;
+    const index = hasRoom(preferred) ? preferred : members.findIndex((_, i) => hasRoom(i));
+    members[index].push(fencer);
+  });
+
+  // 人数の多い所属から配ると、同所属を分散させる余地が最も残る。
+  const unseeded = shuffle(fencers.filter(fencer => fencer.seed === undefined), random);
+  const clubSize = new Map<string, number>();
+  unseeded.forEach(fencer => clubSize.set(fencer.club, (clubSize.get(fencer.club) ?? 0) + 1));
+  unseeded.sort((a, b) =>
+    clubSize.get(b.club)! - clubSize.get(a.club)! || a.club.localeCompare(b.club)
+  );
+  const sameClub = (index: number, club: string) =>
+    club ? members[index].filter(member => member.club === club).length : 0;
+  unseeded.forEach(fencer => {
+    const open = shuffle(members.map((_, index) => index).filter(hasRoom), random);
+    open.sort((a, b) =>
+      sameClub(a, fencer.club) - sameClub(b, fencer.club) || members[a].length - members[b].length
+    );
+    members[open[0]].push(fencer);
+  });
+
+  return members.map((pool, index) => {
+    const fencerIds = pool.map(fencer => fencer.id);
+    return { id: generateId(), index, fencerIds, bouts: generateBouts(fencerIds) };
+  });
+}
+
 function generateBouts(fencerIds: string[]): Bout[] {
   const bouts: Bout[] = [];
   for (let i = 0; i < fencerIds.length; i++) {

@@ -221,16 +221,47 @@ function _sortByPoolRank(fencerIds: string[], stats: FencerStats[]): string[] {
   });
 }
 
+// 棄権者が絡む試合は行わないため、残りの試合がすべて決着していれば完了とみなす。
+export function isPoolComplete(pool: Pool): boolean {
+  const withdrawn = new Set(pool.withdrawnFencerIds ?? []);
+  return pool.bouts.every(bout =>
+    bout.winner !== null || withdrawn.has(bout.fencerAId) || withdrawn.has(bout.fencerBId)
+  );
+}
+
+// 通過率の母数。欠席者や前フェーズの敗退者を含めないよう、実際のプール所属人数で数える。
+export function countPoolEntrants(pools: Pool[]): number {
+  return pools.reduce((sum, pool) => sum + pool.fencerIds.length, 0);
+}
+
 // FIE 推奨試合順序（プールサイズ別）
 const FIE_BOUT_ORDER: Record<number, [number, number][]> = {
   2: [[1,2]],
   3: [[1,2],[2,3],[1,3]],
   4: [[1,4],[2,3],[1,3],[2,4],[3,4],[1,2]],
-  5: [[1,2],[3,4],[1,5],[2,4],[3,5],[1,4],[2,5],[3,1],[4,5],[2,3]],
-  6: [[1,2],[4,5],[2,3],[5,6],[3,1],[6,4],[1,5],[3,6],[2,4],[3,5],[1,6],[4,2],[5,3],[2,6],[4,1]],
-  7: [[1,4],[2,5],[3,6],[4,7],[1,2],[5,6],[3,7],[1,5],[4,6],[2,3],[5,7],[1,6],[3,4],[2,7],[1,3],[6,7],[2,4],[3,5],[4,2],[1,7],[6,3],[5,4],[7,2],[6,1],[5,3]],
+  5: [[1,2],[3,4],[5,1],[2,3],[5,4],[1,3],[2,5],[4,1],[3,5],[4,2]],
+  6: [[1,2],[4,5],[2,3],[5,6],[3,1],[6,4],[2,5],[1,4],[5,3],[1,6],[4,2],[3,6],[5,1],[3,4],[6,2]],
+  7: [[1,4],[2,5],[3,6],[7,1],[5,4],[2,3],[6,7],[5,1],[4,3],[6,2],[5,7],[3,1],[4,6],[7,2],[3,5],[1,6],[2,4],[7,3],[6,5],[1,2],[4,7]],
+  8: [[2,3],[1,5],[7,4],[6,8],[1,2],[3,4],[5,6],[8,7],[4,1],[5,2],[8,3],[6,7],[4,2],[8,1],[7,5],[3,6],[2,8],[5,4],[6,1],[3,7],[4,8],[2,6],[3,5],[1,7],[4,6],[8,5],[7,2],[1,3]],
 };
 
+// 規則に表が無い人数は、総当たりのサークル方式で全対戦を1回ずつ並べる。
+function roundRobinOrder(size: number): [number, number][] {
+  const slots: (number | null)[] = Array.from({ length: size }, (_, index) => index + 1);
+  if (size % 2 === 1) slots.push(null);
+  const order: [number, number][] = [];
+  for (let round = 0; round < slots.length - 1; round++) {
+    for (let index = 0; index < slots.length / 2; index++) {
+      const a = slots[index];
+      const b = slots[slots.length - 1 - index];
+      if (a !== null && b !== null) order.push([a, b]);
+    }
+    slots.splice(1, 0, slots.pop()!);
+  }
+  return order;
+}
+
 export function getBoutOrder(poolSize: number): [number, number][] {
-  return FIE_BOUT_ORDER[poolSize] ?? [];
+  if (poolSize < 2) return [];
+  return FIE_BOUT_ORDER[poolSize] ?? roundRobinOrder(poolSize);
 }

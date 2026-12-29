@@ -258,6 +258,7 @@ function clearParticipantAndCascade(matches: DEMatch[], target: DEMatch | undefi
   target.winner = null;
   target.scoreA = null;
   target.scoreB = null;
+  delete target.pBlackSide;
   if (oldWinnerId || oldLoserId) clearRoutedResult(matches, target, oldWinnerId, oldLoserId);
 }
 
@@ -308,6 +309,7 @@ export function revertDEMatch(matches: DEMatch[], matchId: string): DEMatch[] {
   match.winner = null;
   match.scoreA = null;
   match.scoreB = null;
+  delete match.pBlackSide;
   clearRoutedResult(updated, match, winnerId, loserId);
   return updated;
 }

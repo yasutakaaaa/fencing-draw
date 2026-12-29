@@ -1,5 +1,5 @@
 import type { Tournament, TournamentEvent, Pool, DEMatch, FencerStats, Fencer } from '../types';
-import { calcGlobalStats, calcOverallRankings, calcPoolStats, getBoutOrder } from './ranking';
+import { calcGlobalStats, calcOverallRankings, calcPoolStats, countPoolEntrants, getBoutOrder, isPoolComplete } from './ranking';
 
 type TournamentView = Tournament & { pools: Pool[]; deMatches: DEMatch[] };
 
@@ -157,7 +157,7 @@ function fencerLabel(fencer: Fencer | undefined, seed?: number) {
 export function arePoolsComplete(tournament: Tournament) {
   const pools = latestPools(tournament);
   return pools.length > 0 && pools.every(pool =>
-    pool.fencerIds.length < 2 || (pool.bouts.length > 0 && pool.bouts.every(bout => bout.winner !== null))
+    pool.fencerIds.length < 2 || (pool.bouts.length > 0 && isPoolComplete(pool))
   );
 }
 
@@ -468,7 +468,7 @@ export function printAdvancement(tournament: TournamentView, stats: FencerStats[
   const advCount = stats.filter(s => s.advanced).length;
 
   let body = header(tournament, '通過判定') +
-    `<p class="meta">通過: ${advCount}名 / 全${tournament.fencers.length}名</p>` +
+    `<p class="meta">通過: ${advCount}名 / 全${countPoolEntrants(tournament.pools)}名</p>` +
     `<table><thead><tr>` +
     `<th>総合順位</th><th>プール</th><th>P内順</th><th class="tl">氏名</th><th class="tl">所属</th>` +
     `<th>勝率</th><th>指数</th><th>得点</th><th>判定</th>` +
