@@ -368,6 +368,7 @@ interface StoreState {
   addFencer: (fencer: Omit<Fencer, 'id'>) => void;
   updateFencer: (id: string, fencer: Partial<Omit<Fencer, 'id'>>) => void;
   updateFencers: (ids: string[], fencer: Partial<Omit<Fencer, 'id'>>) => void;
+  applyCheckin: (arrivedIds: string[], absentIds: string[]) => void;
   deleteFencer: (id: string) => void;
   importFencers: (fencers: Omit<Fencer, 'id'>[]) => void;
 
@@ -1145,6 +1146,16 @@ export const useStore = create<StoreState>()((set, get) => {
         ...tournament,
         fencers: tournament.fencers.map(fencer => ids.includes(fencer.id) ? { ...fencer, ...updates } : fencer),
       })),
+
+    // 受付結果の到着と欠席を1回の操作で反映する。「元に戻す」でまとめて戻せる。
+    applyCheckin: (arrivedIds, absentIds) =>
+      updateCurrentTournament('受付結果の取り込み', tournament => ({
+        ...tournament,
+        fencers: tournament.fencers.map(fencer =>
+          arrivedIds.includes(fencer.id) ? { ...fencer, arrived: true, absent: false }
+            : absentIds.includes(fencer.id) ? { ...fencer, arrived: false, absent: true }
+              : fencer),
+      }), true),
 
     deleteFencer: id =>
       updateCurrentTournament('選手の削除', tournament => ({
